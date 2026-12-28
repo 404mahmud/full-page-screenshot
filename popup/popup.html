@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Full Page Screenshot</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <h1>Full Page Screenshot</h1>
+  <button id="capture" type="button">Capture entire page</button>
+  <div id="progress" hidden>
+    <div class="bar"><div id="bar-fill"></div></div>
+    <p id="progress-text">Preparing…</p>
+  </div>
+  <p id="error" class="error" hidden></p>
+  <p class="hint">Shortcut: <kbd id="shortcut">Alt+Shift+P</kbd></p>
+  <p class="hint">Keep this tab in front while capturing.</p>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Screenshot preview</title>
+  <link rel="stylesheet" href="result.css">
+</head>
+<body>
+  <header class="toolbar">
+    <div class="info">
+      <h1 id="title">Loading capture…</h1>
+      <p id="meta"></p>
+    </div>
+    <div class="actions">
+      <button id="dl-png" type="button" disabled>Download PNG</button>
+
+      <div class="group">
+        <label for="jpg-quality">JPG quality <span id="jpg-quality-value">92</span>%</label>
+        <input id="jpg-quality" type="range" min="40" max="100" value="92">
+        <button id="dl-jpg" type="button" disabled>Download JPG</button>
+      </div>
+
+      <div class="group">
+        <label for="pdf-layout">PDF layout</label>
+        <select id="pdf-layout">
+          <option value="a4">A4 pages</option>
+          <option value="letter">Letter pages</option>
+          <option value="single">Single long page</option>
+        </select>
+        <button id="dl-pdf" type="button" disabled>Download PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <p id="status" class="status"></p>
+  <p id="warning" class="warning" hidden></p>
+  <main id="preview"></main>
+
+  <script src="result.js" type="module"></script>
+</body>
+</html>
