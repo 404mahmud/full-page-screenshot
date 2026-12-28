@@ -25,3 +25,25 @@ button:disabled { background: #90a4ae; cursor: default; }
 .error { margin: 10px 0 0; color: #c62828; }
 .hint { margin: 10px 0 0; color: #57606a; font-size: 12px; }
 kbd { padding: 1px 5px; border: 1px solid #d0d7de; border-radius: 4px; background: #f6f8fa; font-size: 11px; }
+button.secondary { margin-top: 10px; padding: 7px; background: #e3e8ee; color: #1f2328; }
+button.secondary:hover:not(:disabled) { background: #d0d7de; }
+button.link { width: auto; padding: 0; background: none; color: #1565c0; font-size: 12px; font-weight: 400; }
+button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
+#recent { margin-top: 14px; padding-top: 10px; border-top: 1px solid #d0d7de; }
+h2 { display: flex; justify-content: space-between; margin: 0 0 6px; font-size: 12px; }
+#recent-list { list-style: none; margin: 0; padding: 0; }
+#recent-list li { display: flex; align-items: center; gap: 4px; }
+#recent-list .open {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 6px;
+  background: none;
+  color: inherit;
+  font-weight: 400;
+  text-align: left;
+}
+#recent-list .open:hover { background: #f0f3f6; }
+#recent-list .open span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#recent-list .open .when { color: #57606a; font-size: 11px; }
+#recent-list .delete { width: 26px; padding: 4px 0; background: none; color: #57606a; }
+#recent-list .delete:hover { background: #fdecea; color: #c62828; }

@@ -6,11 +6,14 @@ const MAX_CANVAS_SIDE = 32000;
 const MAX_CANVAS_AREA = 200_000_000;
 // PDF viewers reject pages taller than 200 inches (14400 pt).
 const MAX_PDF_PAGE_PT = 14400;
+// PDF pages may end early, within this last part of the page, to avoid cutting text.
+const BREAK_SEARCH = 0.2;
+const BREAK_MIN_GAP_CSS_PX = 4;
 const PAPER = { a4: [595.28, 841.89], letter: [612, 792] };
 
 const $ = (id) => document.getElementById(id);
 const statusEl = $('status');
-const buttons = [$('dl-png'), $('dl-jpg'), $('dl-pdf')];
+const buttons = [$('copy'), $('dl-png'), $('dl-jpg'), $('dl-pdf')];
 
 let capture = null;
 let image = null; // { width, height, scale, segments: [{ canvas, start, height }] }
@@ -33,15 +36,18 @@ const canvasToBlob = (canvas, type, quality) =>
 
 async function stitch(record) {
   const first = await createImageBitmap(record.pieces[0].blob);
-  const scale = first.width / record.innerWidth; // image pixels per CSS pixel
+  // Image pixels per CSS pixel. innerWidth is rounded, so it is only a fallback
+  // for captures made by version 1.0.0.
+  const scale = record.pixelRatio || first.width / record.innerWidth;
+  const { width: shotW, height: shotH } = first;
   first.close();
 
   const { crop } = record;
   const sx = Math.round(crop.x * scale);
   const sy = Math.round(crop.y * scale);
-  const width = Math.round(crop.w * scale);
-  const sliceH = Math.round(crop.h * scale);
-  const height = Math.round(record.totalHeight * scale);
+  const width = Math.min(Math.round(crop.w * scale), shotW - sx);
+  const sliceH = Math.min(Math.round(crop.h * scale), shotH - sy);
+  const height = Math.min(Math.round(record.totalHeight * scale), Math.round(record.pieces.at(-1).y * scale) + sliceH);
 
   const maxSegH = Math.max(1, Math.min(MAX_CANVAS_SIDE, Math.floor(MAX_CANVAS_AREA / width)));
   const segments = [];
@@ -120,6 +126,47 @@ async function exportImages(type, ext, quality) {
   setStatus(many ? `Saved ${image.segments.length} ${ext.toUpperCase()} files (page too tall for one image).` : `Saved ${ext.toUpperCase()}.`);
 }
 
+async function copyImage() {
+  if (image.segments.length > 1) throw new Error('This page is too tall to copy as one image. Download it instead.');
+  setStatus('Copying…');
+  const png = canvasToBlob(image.segments[0].canvas, 'image/png');
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  setStatus('Copied. Paste it anywhere with Ctrl+V.');
+}
+
+// Find a good row to end a PDF page that starts at y: the lowest blank band (rows
+// identical to the one above, such as the gap between two lines of text) in the last
+// part of the page. Falls back to the full page height, for example inside a photo.
+function findPageBreak(y, maxRows) {
+  if (y + maxRows >= image.height) return image.height;
+  const searchRows = Math.floor(maxRows * BREAK_SEARCH);
+  const top = y + maxRows - searchRows;
+  const strip = sliceCanvas(top, searchRows);
+  const w = Math.min(500, image.width);
+  const small = document.createElement('canvas');
+  small.width = w;
+  small.height = searchRows;
+  const ctx = small.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(strip, 0, 0, w, searchRows);
+  const px = ctx.getImageData(0, 0, w, searchRows).data;
+  const rowBytes = w * 4;
+  const minBand = Math.max(3, Math.round(BREAK_MIN_GAP_CSS_PX * image.scale));
+
+  let band = 0;
+  for (let row = searchRows - 1; row > 0; row--) {
+    let same = true;
+    for (let i = row * rowBytes, end = i + rowBytes; i < end; i++) {
+      if (Math.abs(px[i] - px[i - rowBytes]) > 8) {
+        same = false;
+        break;
+      }
+    }
+    band = same ? band + 1 : 0;
+    if (band >= minBand) return top + row + Math.floor(band / 2);
+  }
+  return y + maxRows;
+}
+
 async function exportPdf(layout, quality) {
   let pageW, pageH, ptPerPx, rowsPerPage;
   if (layout === 'single') {
@@ -134,10 +181,9 @@ async function exportPdf(layout, quality) {
   rowsPerPage = Math.max(1, Math.min(rowsPerPage, MAX_CANVAS_SIDE, Math.floor(MAX_CANVAS_AREA / image.width)));
 
   const pages = [];
-  const total = Math.ceil(image.height / rowsPerPage);
-  for (let y = 0, n = 1; y < image.height; y += rowsPerPage, n++) {
-    setStatus(`Building PDF page ${n} of ${total}…`);
-    const h = Math.min(rowsPerPage, image.height - y);
+  for (let y = 0, h; y < image.height; y += h) {
+    setStatus(`Building PDF page ${pages.length + 1}…`);
+    h = findPageBreak(y, rowsPerPage) - y;
     const canvas = sliceCanvas(y, h);
     const jpeg = new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality)).arrayBuffer());
     const drawH = h * ptPerPx;
@@ -179,6 +225,7 @@ qualityInput.addEventListener('input', () => {
 });
 layoutSelect.addEventListener('change', () => chrome.storage.local.set({ pdfLayout: layoutSelect.value }));
 
+$('copy').addEventListener('click', () => runExport(copyImage));
 $('dl-png').addEventListener('click', () => runExport(() => exportImages('image/png', 'png')));
 $('dl-jpg').addEventListener('click', () => runExport(() => exportImages('image/jpeg', 'jpg', quality())));
 $('dl-pdf').addEventListener('click', () => runExport(() => exportPdf(layoutSelect.value, quality())));

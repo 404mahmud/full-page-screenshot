@@ -1,0 +1,215 @@
+// End-to-end tests: node tests/e2e.mjs [scenario ...]
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { launch, serve, sleep, until } from './harness.mjs';
+
+const OUT = process.env.FPS_OUT; // optional folder for the exported PDFs and a popup picture
+
+// Every 20px band has its own colour on the left edge, so each row of the result can be checked.
+const page = (title, height, extra = '', bodyStyle = '') => `<!doctype html><title>${title}</title>
+<style>body{margin:0;${bodyStyle}} #bands{position:absolute;left:0;top:0;width:40px;height:${height}px}</style>
+<div style="height:${height}px;position:relative"><canvas id="bands"></canvas>${extra}</div>
+<script>{const c=document.getElementById('bands');c.width=1;c.height=${height}/20;const x=c.getContext('2d');c.style.imageRendering='pixelated';
+for(let i=0;i<c.height;i++){x.fillStyle='rgb('+(i%2?200:60)+','+(i%250)+','+Math.floor(i/250)*40+')';x.fillRect(0,i,1,1)}}</script>`;
+
+const PAGES = {
+  '/floating': page('Floating', 4000, `
+    <div style="position:absolute;inset:0"><div id="sticky" style="position:sticky;top:0;margin-left:100px;width:60px;height:30px;background:rgb(255,0,255)"></div></div>
+    <div style="position:absolute;top:2000px;left:200px;height:1500px"><div style="position:sticky;top:0;width:60px;height:30px;background:rgb(0,255,255)"></div></div>
+    <div id="fab" style="position:fixed;top:300px;left:300px;width:60px;height:30px;background:rgb(255,128,0)"></div>
+    <div id="late" style="position:fixed;top:0;left:400px;width:60px;height:30px;background:rgb(0,255,0);display:none"></div>
+    <script>addEventListener('scroll',()=>{document.getElementById('late').style.display=scrollY>400?'block':'none'})</script>`),
+  '/lazy': page('Lazy', 34000, `<img loading="lazy" src="/slow.svg" width="60" height="60" style="position:absolute;left:100px;top:33000px">`),
+  '/app': `<!doctype html><title>App</title><style>html,body{margin:0;height:100%;overflow:hidden}</style>
+    <div style="position:fixed;inset:0;display:flex"><nav style="width:150px;background:rgb(255,0,255)"></nav>
+    <main id="m" style="flex:1;overflow:auto;background:#fff">${page('App', 3000).replace(/<!doctype.*?<\/style>/s, '<style>#bands{position:absolute;left:0;top:0;width:40px;height:3000px}</style>')}</main></div>`,
+  '/text': `<!doctype html><title>Text</title><style>body{margin:20px;font:18px/1.5 Arial}</style>${Array.from({ length: 220 }, (_, i) => `<p style="margin:0">Line ${i + 1} gypq the quick brown fox jumps over the lazy dog</p>`).join('')}`,
+};
+
+const site = await serve((req, res) => {
+  if (req.url === '/slow.svg') {
+    setTimeout(() => {
+      res.setHeader('content-type', 'image/svg+xml');
+      res.end('<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><rect width="60" height="60" fill="rgb(255,0,0)"/></svg>');
+    }, 700);
+    return;
+  }
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end(PAGES[req.url] || '');
+});
+
+async function capture(b, url) {
+  const tab = await b.open(site.url + url);
+  const popup = await b.openPopup(tab);
+  popup.run(`document.getElementById('capture').click()`).catch(() => {});
+  return { tab, preview: await b.waitForPreview() };
+}
+
+// Read the stitched image: gaps, wrong bands, and the vertical runs of a colour at a CSS x position.
+const inspect = (preview, probes, height, bandX = 20) => preview.run(`(() => {
+  const cs = [...document.querySelectorAll('#preview canvas')];
+  const scale = devicePixelRatio; // the preview tab has the same one as the page
+  const col = (x) => { const out = []; for (const c of cs) { const d = c.getContext('2d').getImageData(Math.round(x * scale), 0, 1, c.height).data; for (let i = 0; i < d.length; i += 4) out.push([d[i], d[i+1], d[i+2], d[i+3]]); } return out; };
+  const near = (p, q) => Math.abs(p[0]-q[0]) < 6 && Math.abs(p[1]-q[1]) < 6 && Math.abs(p[2]-q[2]) < 6;
+  const bands = col(${bandX});
+  let gaps = col((cs[0].width - 1) / scale).filter((p) => p[3] !== 255).length, wrong = 0;
+  bands.forEach((p, y) => {
+    if (p[3] !== 255) gaps++;
+    const css = y / scale, i = Math.floor(css / 20), edge = css % 20;
+    if (css >= ${height} || edge < 2 || edge > 18) return;
+    if (Math.abs(p[0] - (i % 2 ? 200 : 60)) > 1 || Math.abs(p[1] - i % 250) > 1 || Math.abs(p[2] - Math.floor(i / 250) * 40) > 1) wrong++;
+  });
+  const runs = {};
+  for (const [name, x, rgb] of ${JSON.stringify(probes)}) {
+    runs[name] = []; let start = -1;
+    const c = col(x); c.push([-99, -99, -99]);
+    c.forEach((p, y) => { const hit = near(p, rgb); if (hit && start < 0) start = y; if (!hit && start >= 0) { runs[name].push([Math.round(start / scale), Math.round((y - start) / scale)]); start = -1; } });
+  }
+  return { scale, height: Math.round(bands.length / scale), gaps, wrong, runs };
+})()`);
+
+// Keep exported files in the page instead of the Downloads folder.
+async function exportPdf(preview, layout) {
+  return preview.run(`(async () => {
+    document.getElementById('pdf-layout').value = '${layout}';
+    let blob; const real = chrome.downloads.download;
+    chrome.downloads.download = async ({ url }) => { blob = await (await fetch(url)).blob(); };
+    document.getElementById('dl-pdf').click();
+    while (!document.getElementById('status').textContent.startsWith('Saved PDF')) await new Promise(r => setTimeout(r, 50));
+    chrome.downloads.download = real;
+    const b = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (const x of b) s += String.fromCharCode(x);
+    return btoa(s);
+  })()`);
+}
+
+const FLOATING = [['sticky', 130, [255, 0, 255]], ['section', 230, [0, 255, 255]], ['fab', 330, [255, 128, 0]], ['late', 430, [0, 255, 0]]];
+
+const scenarios = {};
+for (const scale of [1, 1.25, 1.5]) {
+  scenarios[`floating@${scale}`] = [{ scale }, async (b) => {
+    const { tab, preview } = await capture(b, '/floating');
+    const r = await inspect(preview, FLOATING, 4000);
+    assert.equal(r.scale, scale);
+    assert.equal(r.height, 4000);
+    assert.equal(r.gaps, 0, 'blank rows');
+    assert.equal(r.wrong, 0, 'misplaced rows');
+    assert.deepEqual(r.runs, { sticky: [[0, 30]], section: [[2000, 30]], fab: [[300, 30]], late: [] });
+    // the page is put back as it was
+    assert.deepEqual(await tab.run(`[getComputedStyle(sticky).position, getComputedStyle(fab).opacity, sticky.style.position, late.style.opacity, !!document.getElementById('__fps-style')]`), ['sticky', '1', 'sticky', '', false]);
+  }];
+}
+
+scenarios.lazy = [{ height: 850 }, async (b) => {
+  const { preview } = await capture(b, '/lazy');
+  const r = await inspect(preview, [['img', 130, [255, 0, 0]]], 34000);
+  assert.equal(r.height, 34000);
+  assert.equal(r.gaps + r.wrong, 0);
+  assert.deepEqual(r.runs.img, [[33000, 60]]);
+  // too tall for one image: copying must explain that, not fail silently
+  await preview.run(`document.getElementById('copy').click()`);
+  await until(() => preview.run(`document.getElementById('status').textContent.includes('too tall')`), 'the copy message');
+  b.errors.length = 0; // that message is also logged
+}];
+
+scenarios.app = [{}, async (b) => {
+  const { tab, preview } = await capture(b, '/app');
+  const r = await inspect(preview, [['sidebar', 20, [255, 0, 255]]], 3000);
+  assert.equal(r.height, 3000);
+  assert.equal(r.gaps + r.wrong, 0);
+  assert.deepEqual(r.runs.sidebar, []);
+  assert.equal(await tab.run(`m.scrollTop`), 0);
+}];
+
+scenarios.cancel = [{}, async (b) => {
+  const tab = await b.open(site.url + '/lazy');
+  for (const phase of ['Loading', 'Capturing 2']) {
+    const popup = await b.openPopup(tab);
+    popup.run(`document.getElementById('capture').click()`).catch(() => {});
+    await until(() => popup.run(`document.getElementById('progress-text').textContent.startsWith('${phase}')`), phase);
+    await popup.run(`document.getElementById('cancel').click()`);
+    const t = Date.now();
+    await until(() => popup.run(`!document.getElementById('capture').disabled`), 'the capture to stop');
+    assert.ok(Date.now() - t < 3000, 'cancel is quick');
+    assert.equal(await popup.run(`document.getElementById('error').hidden`), true);
+    assert.deepEqual(await tab.run(`[scrollY, !!document.getElementById('__fps-style')]`), [0, false]);
+    await popup.run(`window.close()`).catch(() => {});
+    await until(async () => !(await b.targets('popup/popup.html')).length, 'the popup to close');
+  }
+  await sleep(500);
+  assert.equal((await b.targets('result/result.html')).length, 0, 'no preview after cancelling');
+}];
+
+scenarios.exports = [{ scale: 1.25 }, async (b) => {
+  const { tab, preview } = await capture(b, '/text');
+  // Rows where an A4 page ends must not cut through text.
+  for (const layout of ['a4', 'letter', 'single']) {
+    const pdf = Buffer.from(await exportPdf(preview, layout), 'base64');
+    const text = pdf.toString('latin1');
+    const heights = [...text.matchAll(/\/Width (\d+) \/Height (\d+)/g)].map((m) => +m[2]);
+    const total = await preview.run(`[...document.querySelectorAll('#preview canvas')].reduce((n, c) => n + c.height, 0)`);
+    assert.equal(heights.reduce((a, h) => a + h, 0), total, 'no rows lost or repeated');
+    if (layout === 'single') assert.equal(heights.length, 1);
+    else assert.ok(heights.length > 2);
+    let y = 0;
+    for (const h of heights.slice(0, -1)) {
+      y += h;
+      const dark = await preview.run(`(() => { const c = document.querySelector('#preview canvas'); const d = c.getContext('2d').getImageData(0, ${y} - 1, c.width, 2).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 200) n++; return n; })()`);
+      assert.equal(dark, 0, `${layout}: text cut at row ${y}`);
+    }
+    if (OUT) fs.writeFileSync(path.join(OUT, `${layout}.pdf`), pdf);
+  }
+
+  // Copy: read the clipboard back.
+  await b.cdp('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'], origin: `chrome-extension://${b.extId}` });
+  await b.cdp('Target.activateTarget', { targetId: preview.targetId });
+  await preview.run(`document.getElementById('copy').click()`);
+  await until(() => preview.run(`document.getElementById('status').textContent.startsWith('Copied')`), 'copying');
+  const same = await preview.run(`(async () => { const [item] = await navigator.clipboard.read(); const bmp = await createImageBitmap(await item.getType('image/png')); const c = document.querySelector('#preview canvas'); return bmp.width === c.width && bmp.height === c.height; })()`);
+  assert.ok(same, 'the clipboard holds the whole image');
+
+  // Recent captures: listed, can be opened, can be deleted.
+  await b.cdp('Target.closeTarget', { targetId: preview.targetId });
+  await b.cdp('Target.activateTarget', { targetId: tab.targetId });
+  let popup = await b.openPopup(tab);
+  await until(() => popup.run(`document.querySelectorAll('#recent-list li').length === 1`), 'the recent list');
+  if (OUT) {
+    const { data } = await b.cdp('Page.captureScreenshot', { format: 'png' }, popup.sessionId);
+    fs.writeFileSync(path.join(OUT, 'popup.png'), Buffer.from(data, 'base64'));
+  }
+  popup.run(`document.querySelector('#recent-list .open').click()`).catch(() => {});
+  const again = await b.waitForPreview();
+  assert.equal(await again.run(`document.getElementById('title').textContent`), 'Text');
+  await b.cdp('Target.activateTarget', { targetId: tab.targetId });
+  await until(async () => !(await b.targets('popup/popup.html')).length, 'the popup to close');
+  popup = await b.openPopup(tab);
+  await until(() => popup.run(`document.querySelectorAll('#recent-list li').length === 1`), 'the recent list');
+  await popup.run(`document.querySelector('#recent-list .delete').click()`);
+  await until(() => popup.run(`document.getElementById('recent').hidden`), 'the list to empty');
+}];
+
+const wanted = process.argv.slice(2);
+const list = Object.entries(scenarios).filter(([name]) => !wanted.length || wanted.some((w) => name.startsWith(w)));
+let failed = 0;
+const queue = [...list];
+// Each scenario has its own Chrome; run three at a time.
+await Promise.all(Array.from({ length: 3 }, async () => {
+  for (let next; (next = queue.shift()); ) {
+    const [name, [options, test]] = next;
+    const start = Date.now();
+    const b = await launch(options);
+    try {
+      await test(b);
+      assert.deepEqual(b.errors, [], 'errors logged by the extension');
+      console.log(`ok    ${name} (${((Date.now() - start) / 1000).toFixed(1)}s)`);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL  ${name}: ${e.stack}\n${b.errors.join('\n')}`);
+    } finally {
+      await b.close();
+    }
+  }
+}));
+site.close();
+console.log(failed ? `${failed} failed` : `All ${list.length} passed`);
+process.exit(failed ? 1 : 0);

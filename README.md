@@ -22,7 +22,8 @@
 
 - **Whole page in one image**, not just the part you can see
 - **Three formats:** PNG, JPG with a quality slider, or PDF
-- **Preview first:** see the result, then choose a format
+- **Preview first:** see the result, then download it or copy it to the clipboard
+- **Recent captures:** open your last 5 captures again from the popup
 - **Clean results:** sticky headers and floating buttons aren't repeated down the page
 - **Works with app-style pages** where only an inner part scrolls
 - **Private:** screenshots stay on your computer
@@ -59,14 +60,23 @@ You need Google Chrome 110 or newer on a computer. The extension isn't in the Ch
 | **JPG** | Smaller files. Lower the quality to make them smaller still |
 | **PDF** | Printing and sharing, as A4 pages, Letter pages or one long page |
 
-The JPG quality setting also applies to PDFs. To change the shortcut, open `chrome://extensions/shortcuts`.
+The JPG quality setting also applies to PDFs. In PDFs with A4 or Letter pages, page breaks are moved to a blank gap where possible, so lines of text aren't cut in half.
+
+| To do this | Use |
+|---|---|
+| Stop a capture | **Cancel** in the popup, or press the shortcut again |
+| Paste into another app | **Copy image** in the preview, then <kbd>Ctrl</kbd>+<kbd>V</kbd> |
+| Open an earlier capture | Click it under **Recent captures** in the popup |
+| Delete stored captures | **✕** next to a capture, or **Clear all** |
+
+To change the shortcut, open `chrome://extensions/shortcuts`.
 
 ## What it can't do
 
 - **Chrome's own pages**, such as `chrome://extensions`, and the Chrome Web Store: Chrome blocks extensions there.
 - **Selectable text in PDFs:** the PDF contains pictures of the page.
 - **Endless pages:** capture stops after 120 screens.
-- **Very tall pages in one image:** they are saved as several PNG or JPG files.
+- **Very tall pages in one image:** they are saved as several PNG or JPG files, and can't be copied to the clipboard.
 
 ## Troubleshooting
 
@@ -80,7 +90,7 @@ Something else? [Open an issue](https://github.com/404mahmud/full-page-screensho
 
 ## Privacy and permissions
 
-There is no account, no adverts and no tracking. Nothing is sent anywhere. The last 5 captures are kept inside Chrome for the preview page, and removing the extension deletes them.
+There is no account, no adverts and no tracking. Nothing is sent anywhere. The last 5 captures are kept inside Chrome so you can open them again. You can delete them from the popup, and removing the extension deletes them too.
 
 | Permission | Why it is needed |
 |---|---|
@@ -102,18 +112,32 @@ Plain JavaScript (Manifest V3), with no build step and no dependencies. Edit a f
 | `result/` | The preview page: joins the pieces and exports them |
 | `lib/pdf.js`, `lib/db.js` | PDF writer, and storage for recent captures |
 | `icons/` | Toolbar icons |
+| `tests/` | Automated tests |
 | `.github/` | Builds and publishes a release |
+
+<details>
+<summary><b>Running the tests</b></summary>
+
+You need Node.js and Google Chrome on Windows. The tests use a temporary Chrome profile, not yours.
+
+```
+node tests/e2e.mjs
+```
+
+Add a name to run one group: `floating`, `lazy`, `app`, `cancel` or `exports`.
+
+</details>
 
 <details>
 <summary><b>Publishing a new version</b></summary>
 
-1. Change `version` in `manifest.json`, for example to `1.1.0`, and commit it.
-2. Optionally, write the release notes in `.github/release-notes/v1.1.0.md`.
+1. Change `version` in `manifest.json`, for example to `1.2.0`, and commit it.
+2. Optionally, write the release notes in `.github/release-notes/v1.2.0.md`.
 3. Push a tag with the same number:
 
 ```
-git tag v1.1.0
-git push origin main v1.1.0
+git tag v1.2.0
+git push origin main v1.2.0
 ```
 
 GitHub then builds `FullPageScreenshot.zip` and publishes the release. It stops if the tag and `manifest.json` don't match.

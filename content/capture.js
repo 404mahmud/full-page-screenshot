@@ -1,9 +1,11 @@
 // Injected into the page being captured. Exposes window.__fpsHelper, which the
-// service worker drives step by step: prepare -> scrollTo (repeated) -> hideFixed -> restore.
+// service worker drives step by step: prepare -> scrollTo (repeated) -> restore.
+// cancel() can be called at any time to cut the waiting short.
 (() => {
   const STYLE_ID = '__fps-style';
   const SCROLLER_ATTR = 'data-fps-scroller';
-  const PRELOAD_MAX_STEPS = 40;
+  const PRELOAD_MAX_STEPS = 120; // same limit as MAX_CAPTURES in background.js
+  const IMAGE_WAIT_MS = 1500;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const nextPaint = () =>
@@ -81,13 +83,75 @@
     return { x: 0, y: 0, w: document.documentElement.clientWidth || innerWidth, h: innerHeight };
   }
 
+  function* allElements(root) {
+    for (const el of root.querySelectorAll('*')) {
+      yield el;
+      if (el.shadowRoot) yield* allElements(el.shadowRoot);
+    }
+  }
+
+  // Set inline styles, remembering the page's own values for restore().
+  function override(el, styles) {
+    const saved = Object.keys(styles).map((prop) => [
+      prop,
+      el.style.getPropertyValue(prop),
+      el.style.getPropertyPriority(prop),
+    ]);
+    state.overrides.push({ el, saved });
+    for (const [prop, value] of Object.entries(styles)) el.style.setProperty(prop, value, 'important');
+  }
+
+  // Sticky elements go back to their natural place, so each appears exactly once.
+  // Fixed ones are kept in the first frame only. Runs before every frame, because
+  // many pages show a header or chat button only after scrolling.
+  function tameFloating(isFirstFrame) {
+    const sticky = [];
+    const fixed = [];
+    for (const el of allElements(document.body || document.documentElement)) {
+      const pos = getComputedStyle(el).position;
+      if (pos !== 'sticky' && pos !== 'fixed') continue;
+      if (state.el && el.contains(state.el)) continue; // holds the scrolling box itself
+      if (pos === 'sticky') sticky.push(el);
+      else if (!isFirstFrame && !state.hidden.has(el)) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= innerWidth * 0.9 && r.height >= innerHeight * 0.9) continue; // full-screen backdrop
+        fixed.push(el);
+      }
+    }
+    for (const el of sticky) {
+      override(el, { position: 'relative', top: 'auto', bottom: 'auto', left: 'auto', right: 'auto' });
+    }
+    for (const el of fixed) {
+      state.hidden.add(el);
+      // opacity also hides children that set their own visibility
+      override(el, { opacity: '0', transition: 'none', animation: 'none' });
+    }
+  }
+
+  // Give images on screen a moment to finish loading.
+  async function waitForImages() {
+    const pending = [...document.images].filter((img) => {
+      if (img.complete) return false;
+      const r = img.getBoundingClientRect();
+      return r.width > 0 && r.bottom > 0 && r.top < innerHeight;
+    });
+    const end = Date.now() + IMAGE_WAIT_MS;
+    while (!state.cancelled && Date.now() < end && pending.some((img) => !img.complete)) await sleep(50);
+  }
+
   window.__fpsHelper = {
+    cancel() {
+      if (state) state.cancelled = true;
+    },
+
     async prepare() {
       state = {
         el: null,
         origWindowY: window.scrollY,
         origElY: 0,
-        hidden: [],
+        hidden: new Set(),
+        overrides: [],
+        cancelled: false,
       };
 
       if (!windowScrolls()) {
@@ -109,7 +173,7 @@
 
       // Scroll through the page once so lazy-loaded images and content load.
       const viewport = getCrop().h;
-      for (let i = 0; i < PRELOAD_MAX_STEPS; i++) {
+      for (let i = 0; i < PRELOAD_MAX_STEPS && !state.cancelled; i++) {
         setScroll(getScroll() + viewport);
         await sleep(90);
         if (getScroll() + viewport >= getTotalHeight() - 1) break;
@@ -120,43 +184,32 @@
 
       return {
         innerWidth: window.innerWidth,
+        pixelRatio: window.devicePixelRatio,
         crop: getCrop(),
         totalHeight: getTotalHeight(),
         mode: state.el ? 'element' : 'window',
       };
     },
 
-    async scrollTo(y) {
+    async scrollTo(y, isFirstFrame) {
       setScroll(y);
       await nextPaint();
       await sleep(120);
+      await waitForImages();
+      tameFloating(isFirstFrame);
+      setScroll(y); // in case the layout moved
+      await nextPaint();
       return getScroll();
-    },
-
-    // Hide position:fixed / sticky elements so they don't repeat in every slice.
-    hideFixed() {
-      const vw = innerWidth;
-      const vh = innerHeight;
-      for (const el of document.querySelectorAll('body *')) {
-        const pos = getComputedStyle(el).position;
-        if (pos !== 'fixed' && pos !== 'sticky') continue;
-        if (state.el && el.contains(state.el)) continue; // would hide the page itself
-        const r = el.getBoundingClientRect();
-        if (pos === 'fixed' && r.width >= vw * 0.9 && r.height >= vh * 0.9) continue; // full-screen backdrop/layout
-        state.hidden.push({
-          el,
-          value: el.style.getPropertyValue('visibility'),
-          priority: el.style.getPropertyPriority('visibility'),
-        });
-        el.style.setProperty('visibility', 'hidden', 'important');
-      }
     },
 
     restore() {
       if (!state) return;
-      for (const { el, value, priority } of state.hidden) {
-        if (value) el.style.setProperty('visibility', value, priority);
-        else el.style.removeProperty('visibility');
+      for (const { el, saved } of state.overrides.reverse()) {
+        for (const [prop, value, priority] of saved) {
+          if (value) el.style.setProperty(prop, value, priority);
+          else el.style.removeProperty(prop);
+        }
+        if (el.getAttribute('style') === '') el.removeAttribute('style');
       }
       document.getElementById(STYLE_ID)?.remove();
       if (state.el) {

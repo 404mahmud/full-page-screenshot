@@ -11,10 +11,15 @@
   <div id="progress" hidden>
     <div class="bar"><div id="bar-fill"></div></div>
     <p id="progress-text">Preparing…</p>
+    <button id="cancel" class="secondary" type="button">Cancel</button>
   </div>
   <p id="error" class="error" hidden></p>
   <p class="hint">Shortcut: <kbd id="shortcut">Alt+Shift+P</kbd></p>
   <p class="hint">Keep this tab in front while capturing.</p>
+  <section id="recent" hidden>
+    <h2>Recent captures <button id="clear-recent" class="link" type="button">Clear all</button></h2>
+    <ul id="recent-list"></ul>
+  </section>
   <script src="popup.js" type="module"></script>
 </body>
 </html>

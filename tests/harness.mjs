@@ -1,0 +1,120 @@
+// Runs the unpacked extension in headless Chrome with a temporary profile (not yours).
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function until(fn, what, timeout = 20_000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(100);
+  }
+  throw new Error(`Timed out waiting for ${what}`);
+}
+
+export function serve(handler) {
+  return new Promise((resolve) => {
+    const server = http.createServer(handler);
+    server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }));
+  });
+}
+
+export async function launch({ scale = 1, width = 900, height = 700 } = {}) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'fps-test-'));
+  const chrome = spawn(
+    CHROME,
+    [
+      '--headless=new', `--user-data-dir=${path.join(work, 'profile')}`, '--remote-debugging-pipe',
+      '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check',
+      `--window-size=${width},${height}`, `--force-device-scale-factor=${scale}`, 'about:blank',
+    ],
+    { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] }
+  );
+  const pending = new Map();
+  const errors = [];
+  let seq = 0;
+  let buf = '';
+  chrome.stdio[4].setEncoding('utf8');
+  chrome.stdio[4].on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\0')) >= 0) {
+      const msg = JSON.parse(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+      if (pending.has(msg.id)) {
+        const p = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(`${p.method}: ${msg.error.message}`));
+        else p.resolve(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        const e = msg.params.exceptionDetails;
+        errors.push(e.exception?.description || e.text);
+      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+        errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
+      }
+    }
+  });
+  const cdp = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { resolve, reject, method });
+      chrome.stdio[3].write(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }) + '\0');
+    });
+  const targets = async (match) => (await cdp('Target.getTargets')).targetInfos.filter((t) => t.url.includes(match));
+
+  async function attach(targetId) {
+    const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+    await cdp('Runtime.enable', {}, sessionId);
+    const run = async (expression, userGesture = true) => {
+      const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture }, sessionId);
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+      return r.result.value;
+    };
+    return { targetId, sessionId, run };
+  }
+
+  async function open(url) {
+    const { targetId } = await cdp('Target.createTarget', { url });
+    const page = await attach(targetId);
+    await until(() => page.run(`location.href !== 'about:blank' && document.readyState === 'complete'`).catch(() => false), url);
+    await cdp('Target.activateTarget', { targetId });
+    return page;
+  }
+
+  const { id: extId } = await cdp('Extensions.loadUnpacked', { path: EXT });
+
+  // Click the toolbar icon on a page. This grants activeTab, as a real click does.
+  async function openPopup(page) {
+    const tab = (await cdp('Target.getTargets', { filter: [{ type: 'tab' }] })).targetInfos;
+    const url = await page.run('location.href');
+    await cdp('Extensions.triggerAction', { id: extId, targetId: tab.find((t) => t.url === url).targetId });
+    const [t] = await until(async () => { const l = await targets('popup/popup.html'); return l.length && l; }, 'the popup');
+    const popup = await attach(t.targetId);
+    await until(() => popup.run(`document.readyState === 'complete'`), 'the popup to load');
+    return popup;
+  }
+
+  async function waitForPreview(timeout = 60_000) {
+    const [t] = await until(async () => { const l = await targets('result/result.html'); return l.length && l; }, 'the preview', timeout);
+    const preview = await attach(t.targetId);
+    await until(() => preview.run(`document.getElementById('status').textContent.startsWith('Ready')`), 'stitching');
+    return preview;
+  }
+
+  async function close() {
+    const gone = new Promise((r) => chrome.once('exit', r));
+    chrome.kill();
+    await gone;
+    await sleep(300);
+    fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+  return { cdp, open, attach, targets, openPopup, waitForPreview, errors, extId, work, close };
+}

@@ -4,6 +4,8 @@ import { saveCapture, pruneCaptures } from './lib/db.js';
 const MIN_CAPTURE_INTERVAL_MS = 550;
 // Safety limit for infinite-scroll pages.
 const MAX_CAPTURES = 120;
+// Slices overlap a little so rounding on zoomed or high-DPI screens leaves no gaps.
+const OVERLAP_PX = 2;
 
 const RESTRICTED = [
   /^chrome:/i,
@@ -17,16 +19,34 @@ const RESTRICTED = [
 ];
 
 let busy = false;
+let cancelled = false;
+let capturingTabId = null;
+
+class CancelledError extends Error {}
+
+function cancelCapture() {
+  if (!busy) return;
+  cancelled = true;
+  if (capturingTabId !== null) callHelper(capturingTabId, 'cancel').catch(() => {});
+}
+
+function throwIfCancelled() {
+  if (cancelled) throw new CancelledError('Capture cancelled.');
+}
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'start-capture') {
     chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
       captureTab(tab).then(
         () => sendResponse({ ok: true }),
-        (err) => sendResponse({ ok: false, error: err.message })
+        (err) => sendResponse({ ok: false, error: err.message, cancelled: err instanceof CancelledError })
       );
     });
     return true; // keep the channel open for the async response
+  }
+  if (msg?.type === 'cancel-capture') {
+    cancelCapture();
+    sendResponse({ ok: true });
   }
   if (msg?.type === 'get-status') {
     sendResponse({ busy });
@@ -35,10 +55,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command !== 'capture-full-page') return;
+  if (busy) {
+    cancelCapture(); // pressing the shortcut again stops the capture
+    return;
+  }
   if (!tab) [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   try {
     await captureTab(tab);
   } catch (err) {
+    if (err instanceof CancelledError) return;
     console.error(err);
     await setBadge('ERR', '#c62828');
     setTimeout(() => setBadge(''), 4000);
@@ -77,6 +102,7 @@ async function captureTab(tab) {
   }
 
   busy = true;
+  cancelled = false;
   const tabId = tab.id;
   let injected = false;
   try {
@@ -84,6 +110,7 @@ async function captureTab(tab) {
     try {
       await chrome.scripting.executeScript({ target: { tabId }, files: ['content/capture.js'] });
       injected = true;
+      capturingTabId = tabId;
     } catch (e) {
       throw new Error(
         tab.url?.startsWith('file:')
@@ -93,11 +120,12 @@ async function captureTab(tab) {
     }
 
     const info = await callHelper(tabId, 'prepare');
+    throwIfCancelled();
     if (!info) throw new Error('Could not measure the page.');
 
     // Scroll positions to capture at, clamped so the last one ends exactly at the bottom.
-    const step = info.crop.h;
-    const maxScroll = Math.max(0, info.totalHeight - step);
+    const step = Math.max(1, Math.floor(info.crop.h) - OVERLAP_PX);
+    const maxScroll = Math.max(0, info.totalHeight - info.crop.h);
     const positions = [];
     for (let y = 0; y < maxScroll; y += step) positions.push(y);
     positions.push(maxScroll);
@@ -110,21 +138,21 @@ async function captureTab(tab) {
     const pieces = [];
     let lastCapture = 0;
     for (let i = 0; i < positions.length; i++) {
-      const actualY = await callHelper(tabId, 'scrollTo', positions[i]);
+      const actualY = await callHelper(tabId, 'scrollTo', positions[i], i === 0);
+      throwIfCancelled();
 
       const current = await chrome.tabs.get(tabId);
       if (!current.active) throw new Error('Capture stopped: the tab was switched during capture.');
 
       const wait = lastCapture + MIN_CAPTURE_INTERVAL_MS - Date.now();
       if (wait > 0) await sleep(wait);
+      throwIfCancelled();
       lastCapture = Date.now();
 
       const dataUrl = await chrome.tabs.captureVisibleTab(current.windowId, { format: 'png' });
       const blob = await (await fetch(dataUrl)).blob();
       pieces.push({ y: actualY, blob });
 
-      // After the first frame, hide fixed/sticky elements so headers don't repeat.
-      if (i === 0) await callHelper(tabId, 'hideFixed');
       progress(i + 1, positions.length, 'capturing');
     }
 
@@ -138,6 +166,7 @@ async function captureTab(tab) {
       title: tab.title || 'page',
       url: tab.url || '',
       innerWidth: info.innerWidth,
+      pixelRatio: info.pixelRatio,
       crop: info.crop,
       totalHeight,
       truncated,
@@ -153,6 +182,7 @@ async function captureTab(tab) {
   } finally {
     if (injected) await callHelper(tabId, 'restore').catch(() => {});
     busy = false;
+    capturingTabId = null;
     setBadge('');
     chrome.runtime.sendMessage({ type: 'progress', phase: 'done' }).catch(() => {});
   }
