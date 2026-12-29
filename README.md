@@ -5,7 +5,7 @@
 <h1 align="center">Full Page Screenshot</h1>
 
 <p align="center">
-  A free Chrome extension that captures a whole web page, top to bottom, and saves it as PNG, JPG or PDF.
+  A free Chrome extension that captures a whole web page, top to bottom, lets you mark it up, and saves it as PNG, JPG or PDF.
 </p>
 
 <p align="center">
@@ -20,9 +20,10 @@
 
 ## What it does
 
-- **Whole page in one image**, not just the part you can see
-- **Three formats:** PNG, JPG with a quality slider, or PDF
-- **Preview first:** see the result, then download it or copy it to the clipboard
+- **Whole page in one image**, or just the visible part or an area you select
+- **Three formats:** PNG, JPG with a quality slider, or PDF with selectable text
+- **Edit before saving:** crop, add arrows, boxes and text, and blur or black out private details
+- **Preview first**, or save every capture straight away
 - **Recent captures:** open your last 5 captures again from the popup
 - **Clean results:** sticky headers and floating buttons aren't repeated down the page
 - **Works with app-style pages** where only an inner part scrolls
@@ -50,9 +51,16 @@ You need Google Chrome 110 or newer on a computer. The extension isn't in the Ch
 ## How to use it
 
 1. Open the page you want to capture.
-2. Click the extension's icon, then **Capture entire page**. Or press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>.
-3. Keep the tab in front while the page scrolls. It takes about half a second per screen.
-4. A preview opens in a new tab. Choose a format to download:
+2. Click the extension's icon and choose what to capture:
+
+| Button | What it captures | Shortcut |
+|---|---|---|
+| **Capture entire page** | The whole page, top to bottom | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> |
+| **Visible part** | What is on screen now | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> |
+| **Select area** | The box you drag on the screen | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> |
+
+3. For an entire page, keep the tab in front while it scrolls. It takes about half a second per screen.
+4. A preview opens in a new tab. Edit the picture if you like, then choose a format to download:
 
 | Format | Good for |
 |---|---|
@@ -65,16 +73,30 @@ The JPG quality setting also applies to PDFs. In PDFs with A4 or Letter pages, p
 | To do this | Use |
 |---|---|
 | Stop a capture | **Cancel** in the popup, or press the shortcut again |
+| Capture an open menu | Set **Start after** in the popup, then open the menu. **Visible part** works best |
 | Paste into another app | **Copy image** in the preview, then <kbd>Ctrl</kbd>+<kbd>V</kbd> |
 | Open an earlier capture | Click it under **Recent captures** in the popup |
 | Delete stored captures | **✕** next to a capture, or **Clear all** |
 
-To change the shortcut, open `chrome://extensions/shortcuts`.
+To change the shortcuts, open `chrome://extensions/shortcuts`.
+
+### Edit the picture
+
+Pick a tool above the preview and drag on the picture: **Crop**, **Arrow**, **Box**, **Text**, **Blur** or **Black out**. <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes a step, and **Reset** removes all edits.
+
+- For passwords and other secrets, use **Black out**. It hides everything, while a blur still shows rough colours.
+- Text you blur or black out is also left out of the PDF's selectable text.
+- Edits apply to the files you save. The stored capture stays unedited, and closing the preview discards the edits.
+
+### Settings
+
+Click **Settings** in the popup to save captures straight away without a preview, name your files, add the page address and date above the image, or turn off selectable text.
 
 ## What it can't do
 
 - **Chrome's own pages**, such as `chrome://extensions`, and the Chrome Web Store: Chrome blocks extensions there.
-- **Selectable text in PDFs:** the PDF contains pictures of the page.
+- **Some text in PDFs:** text in pictures, form fields and embedded frames can't be selected. Text hidden behind something, such as a cookie banner, can still be found.
+- **Select an area larger than the screen:** capture the entire page and use **Crop**.
 - **Endless pages:** capture stops after 120 screens.
 - **Very tall pages in one image:** they are saved as several PNG or JPG files, and can't be copied to the clipboard.
 
@@ -83,20 +105,22 @@ To change the shortcut, open `chrome://extensions/shortcuts`.
 - **"Manifest file is missing or unreadable":** you selected the wrong folder. Choose the one with `manifest.json` directly inside it.
 - **"The tab was switched during capture":** stay on the tab until the preview opens, then try again.
 - **A file on your computer can't be captured:** open `chrome://extensions`, click **Details** on the extension's card and turn on **Allow access to file URLs**.
-- **The shortcut does nothing:** another extension may use it. Set a different one at `chrome://extensions/shortcuts`.
+- **The icon shows ERR:** open the popup to see what went wrong.
+- **A shortcut does nothing:** another extension may use it. Set a different one at `chrome://extensions/shortcuts`.
 - **Some images are missing:** scroll through the page yourself first so they load, then capture again.
 
 Something else? [Open an issue](https://github.com/404mahmud/full-page-screenshot/issues) and say what you did, what happened, and your Chrome version.
 
 ## Privacy and permissions
 
-There is no account, no adverts and no tracking. Nothing is sent anywhere. The last 5 captures are kept inside Chrome so you can open them again. You can delete them from the popup, and removing the extension deletes them too.
+There is no account, no adverts and no tracking. Nothing is sent anywhere. The last 5 captures, with their text and without your edits, are kept inside Chrome so you can open them again. You can delete them from the popup, and removing the extension deletes them too.
 
 | Permission | Why it is needed |
 |---|---|
 | `activeTab` | To capture the tab you are on, only when you ask |
 | `scripting` | To scroll the page and hide repeated headers |
 | `downloads` | To save the files |
+| `offscreen` | To create files without opening the preview |
 | `storage`, `unlimitedStorage` | To keep your settings and recent captures, which can be large |
 
 ## For developers
@@ -106,11 +130,16 @@ Plain JavaScript (Manifest V3), with no build step and no dependencies. Edit a f
 | Path | What it does |
 |---|---|
 | `manifest.json` | Extension definition and permissions |
-| `background.js` | Service worker: scrolls step by step, takes the screenshots and opens the preview |
-| `content/capture.js` | Runs in the page: finds what scrolls, loads lazy images, hides sticky elements and puts everything back |
+| `background.js` | Service worker: scrolls step by step, takes the screenshots, and opens the preview or saves the file |
+| `content/capture.js` | Runs in the page: finds what scrolls, loads lazy images, hides sticky elements, reads the text and puts everything back |
+| `content/select.js` | Runs in the page: the box for **Select area** |
 | `popup/` | The window that opens from the icon |
-| `result/` | The preview page: joins the pieces and exports them |
-| `lib/pdf.js`, `lib/db.js` | PDF writer, and storage for recent captures |
+| `result/` | The preview page and its editor |
+| `options/` | The settings page |
+| `offscreen/` | Hidden page that saves files without a preview |
+| `lib/render.js` | Joins the pieces, applies the edits and exports the files |
+| `lib/pdf.js`, `lib/blankfont.js` | PDF writer, and the invisible font for selectable text |
+| `lib/settings.js`, `lib/db.js` | Settings, and storage for recent captures |
 | `icons/` | Toolbar icons |
 | `tests/` | Automated tests |
 | `.github/` | Builds and publishes a release |
@@ -124,20 +153,20 @@ You need Node.js and Google Chrome on Windows. The tests use a temporary Chrome 
 node tests/e2e.mjs
 ```
 
-Add a name to run one group: `floating`, `lazy`, `app`, `cancel` or `exports`.
+Add a name to run one group: `floating`, `lazy`, `app`, `cancel`, `exports`, `visible`, `area`, `instant`, `words`, `editor` or `settings`.
 
 </details>
 
 <details>
 <summary><b>Publishing a new version</b></summary>
 
-1. Change `version` in `manifest.json`, for example to `1.2.0`, and commit it.
-2. Optionally, write the release notes in `.github/release-notes/v1.2.0.md`.
+1. Change `version` in `manifest.json`, for example to `1.3.0`, and commit it.
+2. Optionally, write the release notes in `.github/release-notes/v1.3.0.md`.
 3. Push a tag with the same number:
 
 ```
-git tag v1.2.0
-git push origin main v1.2.0
+git tag v1.3.0
+git push origin main v1.3.0
 ```
 
 GitHub then builds `FullPageScreenshot.zip` and publishes the release. It stops if the tag and `manifest.json` don't match.

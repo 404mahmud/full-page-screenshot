@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Full Page Screenshot settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <h1>Settings</h1>
+    <p id="saved" role="status">Changes are saved as you make them.</p>
+
+    <section>
+      <h2>After a capture</h2>
+      <label class="line" for="afterCapture">What to do
+        <select id="afterCapture">
+          <option value="preview">Open the preview</option>
+          <option value="png">Save a PNG straight away</option>
+          <option value="jpg">Save a JPG straight away</option>
+          <option value="pdf">Save a PDF straight away</option>
+        </select>
+      </label>
+      <p class="help">Captures saved straight away can still be opened from Recent captures in the popup.</p>
+    </section>
+
+    <section>
+      <h2>Files</h2>
+      <label class="line" for="jpgQuality">JPG and PDF picture quality
+        <span><input id="jpgQuality" type="range" min="40" max="100"> <output id="quality-value"></output>%</span>
+      </label>
+      <label class="line" for="pdfLayout">PDF layout
+        <select id="pdfLayout">
+          <option value="a4">A4 pages</option>
+          <option value="letter">Letter pages</option>
+          <option value="single">Single long page</option>
+        </select>
+      </label>
+      <label class="line" for="filenamePattern">File name
+        <input id="filenamePattern" type="text" spellcheck="false">
+      </label>
+      <p class="help">Use <code>{title}</code>, <code>{site}</code>, <code>{date}</code> and <code>{time}</code>.<br>
+        Example: <span id="example"></span></p>
+    </section>
+
+    <section>
+      <h2>Content</h2>
+      <label class="check"><input id="pageDetails" type="checkbox"> Add the page title, address and capture time above the image</label>
+      <label class="check"><input id="selectableText" type="checkbox"> Make text in PDFs selectable and searchable</label>
+    </section>
+
+    <button id="reset" type="button">Reset to defaults</button>
+    <p class="credit">Experimented by 53Z4N</p>
+  </main>
+  <script src="options.js" type="module"></script>
+</body>
+</html>

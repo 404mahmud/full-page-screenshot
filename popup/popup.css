@@ -48,3 +48,9 @@ h2 { display: flex; justify-content: space-between; margin: 0 0 6px; font-size: 
 #recent-list .open .when { color: #57606a; font-size: 11px; }
 #recent-list .delete { width: 26px; padding: 4px 0; background: none; color: #57606a; }
 #recent-list .delete:hover { background: #fdecea; color: #c62828; }
+#modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#modes #capture { grid-column: 1 / -1; }
+#modes .secondary { margin: 0; }
+button.secondary:disabled { color: #8c959f; background: #eef1f4; }
+.row { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 0; color: #57606a; font-size: 12px; }
+select { padding: 4px 6px; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; color: inherit; font: inherit; }

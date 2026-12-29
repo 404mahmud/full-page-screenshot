@@ -1,0 +1,17 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2328; background: #eef1f4; }
+main { max-width: 620px; margin: 32px auto; padding: 24px 28px; border-radius: 10px; background: #fff; }
+h1 { margin: 0; font-size: 20px; }
+h2 { margin: 0 0 10px; font-size: 14px; }
+#saved { margin: 2px 0 0; color: #57606a; }
+section { margin-top: 22px; padding-top: 18px; border-top: 1px solid #d0d7de; }
+.line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; margin: 10px 0; }
+.line span { display: flex; align-items: center; gap: 4px; }
+.check { display: flex; align-items: baseline; gap: 8px; margin: 10px 0; }
+.help { margin: 4px 0 0; color: #57606a; font-size: 13px; }
+#example { overflow-wrap: anywhere; }
+select, input[type="text"] { padding: 6px 8px; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; color: inherit; font: inherit; }
+input[type="text"] { width: 280px; max-width: 100%; }
+button { margin-top: 24px; padding: 7px 14px; border: 0; border-radius: 6px; background: #e3e8ee; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+button:hover { background: #d0d7de; }
+.credit { margin: 24px 0 0; text-align: center; color: #57606a; font-size: 12px; }

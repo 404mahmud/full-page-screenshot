@@ -1,6 +1,9 @@
 import { listCaptures, deleteCapture } from '../lib/db.js';
+import { getSettings, setSettings } from '../lib/settings.js';
 
 const button = document.getElementById('capture');
+const modeButtons = document.querySelectorAll('#modes button');
+const delaySelect = document.getElementById('delay');
 const cancelButton = document.getElementById('cancel');
 const progressBox = document.getElementById('progress');
 const barFill = document.getElementById('bar-fill');
@@ -10,7 +13,8 @@ const recentBox = document.getElementById('recent');
 const recentList = document.getElementById('recent-list');
 
 function showBusy(busy) {
-  button.disabled = busy;
+  modeButtons.forEach((b) => (b.disabled = busy));
+  delaySelect.disabled = busy;
   button.textContent = busy ? 'Capturing…' : 'Capture entire page';
   progressBox.hidden = !busy;
   cancelButton.disabled = false;
@@ -18,7 +22,12 @@ function showBusy(busy) {
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type !== 'progress') return;
-  if (msg.phase === 'preparing') {
+  if (msg.phase === 'waiting') {
+    progressText.textContent = `Starting in ${msg.done}…`;
+  } else if (msg.phase === 'saving') {
+    progressText.textContent = 'Saving…';
+    barFill.style.width = '100%';
+  } else if (msg.phase === 'preparing') {
     progressText.textContent = 'Loading page content…';
     barFill.style.width = '0%';
   } else if (msg.phase === 'capturing') {
@@ -29,19 +38,29 @@ chrome.runtime.onMessage.addListener((msg) => {
   }
 });
 
-button.addEventListener('click', async () => {
+function showError(message) {
+  errorText.textContent = message;
+  errorText.hidden = false;
+}
+
+async function start(mode) {
+  const delay = Number(delaySelect.value);
   errorText.hidden = true;
   showBusy(true);
-  const res = await chrome.runtime.sendMessage({ type: 'start-capture' }).catch((e) => ({ ok: false, error: e.message }));
+  const res = await chrome.runtime
+    .sendMessage({ type: 'start-capture', mode, delay })
+    .catch((e) => ({ ok: false, error: e.message }));
   if (res?.ok) {
-    window.close(); // the preview tab is opening
+    window.close(); // the preview is opening, or the page is needed for a menu or the selection
   } else {
     showBusy(false);
-    if (res?.cancelled) return;
-    errorText.textContent = res?.error || 'Capture failed.';
-    errorText.hidden = false;
+    if (!res?.cancelled) showError(res?.error || 'Capture failed.');
   }
-});
+}
+
+modeButtons.forEach((b) => b.addEventListener('click', () => start(b.dataset.mode)));
+delaySelect.addEventListener('change', () => setSettings({ delay: Number(delaySelect.value) }));
+document.getElementById('settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 
 cancelButton.addEventListener('click', () => {
   cancelButton.disabled = true;
@@ -114,3 +133,14 @@ chrome.commands.getAll().then((cmds) => {
 });
 chrome.runtime.sendMessage({ type: 'get-status' }).then((s) => s?.busy && showBusy(true)).catch(() => {});
 renderRecent().catch(console.error);
+getSettings().then(({ delay, afterCapture }) => {
+  delaySelect.value = delay;
+  document.getElementById('after').textContent =
+    afterCapture === 'preview' ? 'Opens a preview.' : `Saves a ${afterCapture.toUpperCase()} straight away.`;
+});
+// An error from a capture that ran while the popup was closed.
+chrome.storage.session.get('lastError').then(({ lastError }) => {
+  if (!lastError) return;
+  showError(lastError);
+  chrome.storage.session.remove('lastError');
+});

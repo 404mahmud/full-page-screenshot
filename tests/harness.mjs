@@ -29,6 +29,15 @@ export function serve(handler) {
 
 export async function launch({ scale = 1, width = 900, height = 700 } = {}) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'fps-test-'));
+  // Files saved by the extension end up in this temporary folder. Set as a normal preference,
+  // because the DevTools download setting makes Chrome ignore the file names.
+  const downloads = path.join(work, 'downloads');
+  fs.mkdirSync(downloads);
+  fs.mkdirSync(path.join(work, 'profile/Default'), { recursive: true });
+  fs.writeFileSync(
+    path.join(work, 'profile/Default/Preferences'),
+    JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false } })
+  );
   const chrome = spawn(
     CHROME,
     [
@@ -98,14 +107,25 @@ export async function launch({ scale = 1, width = 900, height = 700 } = {}) {
     await cdp('Extensions.triggerAction', { id: extId, targetId: tab.find((t) => t.url === url).targetId });
     const [t] = await until(async () => { const l = await targets('popup/popup.html'); return l.length && l; }, 'the popup');
     const popup = await attach(t.targetId);
-    await until(() => popup.run(`document.readyState === 'complete'`), 'the popup to load');
+    await until(() => popup.run(`document.readyState === 'complete' && !!document.getElementById('capture')`), 'the popup to load');
     return popup;
   }
+
+  // Drag with the mouse, in the page's CSS pixels. One point is a click.
+  async function drag(page, from, to = from) {
+    const mouse = (type, [x, y], buttons) =>
+      cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1 }, page.sessionId);
+    await mouse('mousePressed', from, 1);
+    if (to !== from) for (const f of [0.3, 0.7, 1]) await mouse('mouseMoved', from.map((v, i) => v + (to[i] - v) * f), 1);
+    await mouse('mouseReleased', to, 0);
+  }
+
+  const popupClosed = () => until(async () => !(await targets('popup/popup.html')).length, 'the popup to close');
 
   async function waitForPreview(timeout = 60_000) {
     const [t] = await until(async () => { const l = await targets('result/result.html'); return l.length && l; }, 'the preview', timeout);
     const preview = await attach(t.targetId);
-    await until(() => preview.run(`document.getElementById('status').textContent.startsWith('Ready')`), 'stitching');
+    await until(() => preview.run(`document.getElementById('status')?.textContent.startsWith('Ready')`), 'stitching');
     return preview;
   }
 
@@ -116,5 +136,5 @@ export async function launch({ scale = 1, width = 900, height = 700 } = {}) {
     await sleep(300);
     fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
-  return { cdp, open, attach, targets, openPopup, waitForPreview, errors, extId, work, close };
+  return { drag, popupClosed, downloads, cdp, open, attach, targets, openPopup, waitForPreview, errors, extId, work, close };
 }

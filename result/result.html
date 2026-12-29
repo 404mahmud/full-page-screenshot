@@ -31,11 +31,51 @@
         <button id="dl-pdf" type="button" disabled>Download PDF</button>
       </div>
     </div>
+
+    <div class="tools">
+      <button data-tool="crop" type="button" aria-pressed="false" disabled>Crop</button>
+      <button data-tool="arrow" type="button" aria-pressed="false" disabled>Arrow</button>
+      <button data-tool="box" type="button" aria-pressed="false" disabled>Box</button>
+      <button data-tool="text" type="button" aria-pressed="false" disabled>Text</button>
+      <button data-tool="blur" type="button" aria-pressed="false" disabled>Blur</button>
+      <button data-tool="cover" type="button" aria-pressed="false" disabled>Black out</button>
+      <div class="group">
+        <label for="color">Colour</label>
+        <input id="color" type="color" value="#e53935">
+        <label for="size">Size</label>
+        <select id="size">
+          <option value="0">Small</option>
+          <option value="1" selected>Medium</option>
+          <option value="2">Large</option>
+        </select>
+      </div>
+      <div class="group">
+        <button id="undo" type="button" title="Ctrl+Z" disabled>Undo</button>
+        <button id="redo" type="button" title="Ctrl+Y" disabled>Redo</button>
+        <button id="reset" type="button" disabled>Reset</button>
+      </div>
+      <div class="group">
+        <label><input id="page-details" type="checkbox"> Page address and date</label>
+        <button id="settings" type="button">Settings</button>
+      </div>
+      <span id="tool-hint" role="status"></span>
+    </div>
   </header>
 
   <p id="status" class="status"></p>
   <p id="warning" class="warning" hidden></p>
-  <main id="preview"></main>
+  <main id="viewport">
+    <div id="paper">
+      <div id="details"></div>
+      <div id="stage">
+        <div id="sheet">
+          <div id="preview"></div>
+          <canvas id="overlay" hidden></canvas>
+        </div>
+        <input id="text-input" type="text" aria-label="Text to add" autocomplete="off" hidden>
+      </div>
+    </div>
+  </main>
   <footer class="credit">Experimented by 53Z4N</footer>
 
   <script src="result.js" type="module"></script>

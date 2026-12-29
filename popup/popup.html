@@ -7,7 +7,20 @@
 </head>
 <body>
   <h1>Full Page Screenshot</h1>
-  <button id="capture" type="button">Capture entire page</button>
+  <div id="modes">
+    <button id="capture" data-mode="full" type="button">Capture entire page</button>
+    <button id="capture-visible" data-mode="visible" class="secondary" type="button">Visible part</button>
+    <button id="capture-area" data-mode="area" class="secondary" type="button">Select area</button>
+  </div>
+  <p class="row">
+    <label for="delay">Start after</label>
+    <select id="delay">
+      <option value="0">No delay</option>
+      <option value="3">3 seconds</option>
+      <option value="5">5 seconds</option>
+      <option value="10">10 seconds</option>
+    </select>
+  </p>
   <div id="progress" hidden>
     <div class="bar"><div id="bar-fill"></div></div>
     <p id="progress-text">Preparing…</p>
@@ -16,6 +29,7 @@
   <p id="error" class="error" hidden></p>
   <p class="hint">Shortcut: <kbd id="shortcut">Alt+Shift+P</kbd></p>
   <p class="hint">Keep this tab in front while capturing.</p>
+  <p class="hint"><span id="after"></span> <button id="settings" class="link" type="button">Settings</button></p>
   <section id="recent" hidden>
     <h2>Recent captures <button id="clear-recent" class="link" type="button">Clear all</button></h2>
     <ul id="recent-list"></ul>
