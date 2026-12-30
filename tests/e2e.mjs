@@ -51,7 +51,7 @@ const site = await serve((req, res) => {
     return;
   }
   res.setHeader('content-type', 'text/html; charset=utf-8');
-  res.end(PAGES[req.url] || '');
+  res.end(PAGES[req.url.replace(/\?long=.*/, '')] || '');
 });
 
 async function capture(b, url) {
@@ -698,6 +698,22 @@ scenarios.tools = [{ width: 1100, height: 900 }, async (b) => {
   // Numbers go on from the ones that are left
   await preview.run(`for (let i = 0; i < 3; i++) document.getElementById('undo').click()`);
   assert.deepEqual((await exported([[311, 100], [311, 200]])), [red, [255, 255, 255]]);
+}];
+
+scenarios.toolbar = [{}, async (b) => {
+  const { preview } = await capture(b, `/words?long=${'abcDEF123'.repeat(80)}`);
+  for (const width of [1920, 1400, 1000, 600]) {
+    await b.cdp('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false }, preview.sessionId);
+    await sleep(200);
+    const r = await preview.run(`(() => {
+      const box = (s) => document.querySelector(s).getBoundingClientRect();
+      const i = box('.info'), m = box('#meta'), a = box('.actions');
+      const e = document.getElementById('meta');
+      return { clear: m.right <= a.left || m.bottom <= a.top, inside: m.right <= i.right + 1 && (getComputedStyle(e).overflow === 'hidden' || e.scrollWidth <= e.clientWidth), lines: m.height, page: document.documentElement.scrollWidth <= innerWidth, tip: e.title.includes('long=') };
+    })()`);
+    assert.ok(r.clear && r.inside && r.lines < 20 && r.page && r.tip, `${width}: ${JSON.stringify(r)}`);
+    if (OUT && width === 1920) await shot(b, preview, 'toolbar.png');
+  }
 }];
 
 const wanted = process.argv.slice(2);

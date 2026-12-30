@@ -21,7 +21,7 @@ body {
 }
 .info { min-width: 0; flex: 1 1 260px; }
 h1 { margin: 0; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#meta { margin: 2px 0 0; color: #57606a; font-size: 12px; }
+#meta { margin: 2px 0 0; color: #57606a; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .group {
   display: flex;

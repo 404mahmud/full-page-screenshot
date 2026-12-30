@@ -172,7 +172,7 @@ You need Node.js and Google Chrome on Windows. The tests use a temporary Chrome 
 node tests/e2e.mjs
 ```
 
-Add a name to run one group: `floating`, `lazy`, `app`, `cancel`, `exports`, `visible`, `area`, `instant`, `words`, `editor`, `settings`, `pdf`, `element`, `hide`, `tabs`, `menu`, `update` or `tools`.
+Add a name to run one group: `floating`, `lazy`, `app`, `cancel`, `exports`, `visible`, `area`, `instant`, `words`, `editor`, `settings`, `pdf`, `element`, `hide`, `tabs`, `menu`, `update`, `tools` or `toolbar`.
 
 </details>
 

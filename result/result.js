@@ -81,6 +81,7 @@ $('settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 function showSize() {
   const { width, height } = outputSize(doc);
   $('meta').textContent = `${width} × ${height} px · ${doc.capture.url}`;
+  $('meta').title = doc.capture.url; // long addresses are cut off
 }
 
 // ---------- init ----------
