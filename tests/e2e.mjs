@@ -395,6 +395,311 @@ scenarios.settings = [{}, async (b) => {
   await until(async () => (await read()).afterCapture === 'preview', 'the reset');
 }];
 
+// ---------- added in 1.3.0 ----------
+
+PAGES['/article'] = `<!doctype html><title>Article</title><style>body{margin:0;font:16px/24px Arial;width:880px} p,h2{margin:0 0 16px;padding:0 20px} .pic{display:block;margin:0 20px 16px}</style>
+  ${Array.from({ length: 14 }, (_, i) => `<h2>Heading ${i}</h2><p>${`Words of paragraph ${i} go on for a while. `.repeat(14)}</p>
+  <svg class="pic" width="400" height="${150 + (i % 4) * 70}"><rect width="400" height="500" fill="rgb(90,140,${i * 10})"/></svg>`).join('')}
+  <p><a id="plain" href="/target(1)?q=a b">Plain link</a> <a id="mail" href="mailto:a@example.com">Mail</a> <a href="javascript:void 0">Script</a> <a id="gone" href="/hidden" style="opacity:0">Hidden</a></p>
+  <a id="picture" href="https://example.com/é"><img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'/>" width="120" height="80"></a>`;
+PAGES['/element'] = page('Element', 5000, `
+  <div style="position:fixed;top:0;left:0;right:0;height:50px;background:rgb(255,0,255)"></div>
+  <div id="tall" style="position:absolute;left:100px;top:900px;width:300px;height:1800px;background:rgb(0,0,255)"><div style="height:20px;background:rgb(255,0,0)"></div><div style="position:absolute;bottom:0;height:20px;width:100%;background:rgb(0,255,0)"></div></div>
+  <div id="last" style="position:absolute;left:100px;top:4900px;width:200px;height:100px;background:rgb(0,255,255)"><b id="inner" style="position:absolute;left:50px;top:30px;width:40px;height:20px;background:rgb(1,2,3)"></b></div>
+  <div id="list" style="position:absolute;left:500px;top:100px;width:200px;height:300px;overflow:auto"><div style="height:1000px;background:rgb(9,9,200)"></div><div style="height:50px;background:rgb(200,9,9)"></div></div>`);
+PAGES['/banner'] = page('Banner', 2000, `<div id="banner" style="position:fixed;left:100px;top:100px;width:300px;height:100px;background:rgb(255,0,0)"><span id="word">Cookies</span></div>
+  <div id="ad" style="position:absolute;left:100px;top:300px;width:300px;height:100px;background:rgb(0,255,0);display:flex!important"></div>`);
+
+const { inflateSync } = await import('node:zlib');
+function readPdf(pdf) {
+  const raw = pdf.toString('latin1');
+  return [...raw.matchAll(/\/Type \/Page \/Parent.*?\/Contents/gs)].map(([page], i) => {
+    const heights = [...raw.matchAll(/\/Width (\d+) \/Height (\d+)/g)].map((m) => [+m[1], +m[2]]);
+    const [w, h] = page.match(/MediaBox \[0 0 ([\d.]+) ([\d.]+)/).slice(1).map(Number);
+    const links = [...page.matchAll(/\/Rect \[([^\]]+)\].*?\/URI \((.*?)\) >> >>/g)].map((m) => ({ rect: m[1].split(' ').map(Number), url: m[2].replace(/\\(.)/g, '$1') }));
+    return { w, h, imgW: heights[i][0], imgH: heights[i][1], links };
+  });
+}
+
+const overlayOn = `[...document.documentElement.children].some((e) => e.style.zIndex === '2147483647')`;
+async function startPicker(b, tab, id) {
+  await click(b, tab, id);
+  await b.popupClosed();
+  await until(() => tab.run(overlayOn), 'the overlay');
+}
+const move = (b, page, x, y) => b.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, page.sessionId);
+const press = (b, page, key, code) => b.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key, windowsVirtualKeyCode: code }, page.sessionId);
+const closeTab = (b, t) => b.cdp('Target.closeTarget', { targetId: t.targetId });
+
+scenarios.pdf = [{ scale: 1.25, width: 900 }, async (b) => {
+  const { tab, preview } = await capture(b, '/article');
+  const boxes = await tab.run(`[...document.querySelectorAll('h2, p, svg')].map((e) => { const r = e.getBoundingClientRect(); return [e.localName, r.top + scrollY, r.bottom + scrollY]; })`);
+  for (const layout of ['a4', 'letter']) {
+    const pdf = Buffer.from(await exportPdf(preview, layout), 'base64');
+    if (OUT) fs.writeFileSync(path.join(OUT, `article-${layout}.pdf`), pdf);
+    const pages = readPdf(pdf);
+    assert.ok(pages.length > 3);
+    let y = 0;
+    for (const p of pages.slice(0, -1)) {
+      y += p.imgH / 1.25;
+      const cut = boxes.filter(([, top, bottom]) => y > top + 1 && y < bottom - 1);
+      assert.deepEqual(cut, [], `${layout}: page ends inside an element at ${y}`);
+      const before = boxes.filter(([, , bottom]) => bottom <= y + 1).at(-1);
+      assert.notEqual(before[0], 'h2', 'a heading is not left alone at the end of a page');
+    }
+    // Links: the right addresses, in the right places
+    const top0 = pages.slice(0, -1).reduce((n, p) => n + p.imgH / 1.25, 0);
+    const links = pages.flatMap((p) => p.links);
+    assert.deepEqual(links.map((l) => l.url).sort(), [`${site.url}/target(1)?q=a%20b`, 'https://example.com/%C3%A9', 'mailto:a@example.com'].sort());
+    const last = pages.at(-1);
+    const k = last.w / (last.imgW / 1.25);
+    // A picture's link also covers the rest of its line, a few points more.
+    for (const [id, url, slack] of [['plain', '/target', 1.5], ['picture', 'example.com/%', 4]]) {
+      const [l, t, r, bt] = await tab.run(`(() => { const r = document.querySelector('#${id}').getBoundingClientRect(), i = document.querySelector('#${id} img')?.getBoundingClientRect() || r; return [i.left, i.top + scrollY, i.right, i.bottom + scrollY]; })()`);
+      const { rect } = last.links.find((x) => x.url.includes(url));
+      const want = [l * k, last.h - (bt - top0) * k, r * k, last.h - (t - top0) * k];
+      rect.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < slack, `${id}: ${rect} / ${want}`));
+    }
+  }
+}];
+
+scenarios.element = [{ scale: 1.25 }, async (b) => {
+  const tab = await b.open(site.url + '/element');
+  const S = 1.25;
+  // Taller than the screen, with a fixed header over the page. Scrolls back afterwards.
+  await tab.run('scrollTo(0, 1200)');
+  await startPicker(b, tab, 'capture-element');
+  await move(b, tab, 200, 300);
+  await b.drag(tab, [200, 300]);
+  let preview = await b.waitForPreview();
+  assert.deepEqual(await size(preview), [300 * S, 1800 * S]);
+  let r = await inspect(preview, [['top', 100, [255, 0, 0]], ['end', 100, [0, 255, 0]], ['header', 100, [255, 0, 255]], ['body', 100, [0, 0, 255]]], 0, 100);
+  assert.deepEqual(r.runs, { top: [[0, 20]], end: [[1780, 20]], header: [], body: [[20, 1760]] });
+  assert.equal(await tab.run('scrollY'), 1200);
+  await closeTab(b, preview);
+
+  // At the very end of the page, chosen by going up from a part inside it
+  await b.cdp('Target.activateTarget', { targetId: tab.targetId });
+  await tab.run('scrollTo(0, 9999)');
+  const at = await tab.run(`(() => { const r = inner.getBoundingClientRect(); return [r.left + 5, r.top + 5]; })()`);
+  await startPicker(b, tab, 'capture-element');
+  await move(b, tab, ...at);
+  await press(b, tab, 'ArrowUp', 38);
+  await b.drag(tab, at);
+  preview = await b.waitForPreview();
+  assert.deepEqual(await size(preview), [200 * S, 100 * S]);
+  assert.deepEqual(await pixel(preview, 10, 10), [0, 255, 255, 255]);
+  assert.deepEqual(await pixel(preview, 60 * S, 40 * S), [1, 2, 3, 255]);
+  await closeTab(b, preview);
+
+  // A box that scrolls by itself: everything in it
+  await b.cdp('Target.activateTarget', { targetId: tab.targetId });
+  await tab.run('scrollTo(0, 0)');
+  await startPicker(b, tab, 'capture-element');
+  await move(b, tab, 600, 200);
+  await press(b, tab, 'ArrowUp', 38);
+  await b.drag(tab, [600, 200]);
+  preview = await b.waitForPreview();
+  r = await inspect(preview, [['blue', 50, [9, 9, 200]], ['red', 50, [200, 9, 9]]], 0, 50);
+  assert.deepEqual(r.runs, { blue: [[0, 1000]], red: [[1000, 50]] });
+  assert.equal(await tab.run('list.scrollTop'), 0);
+
+  // An element in an app-style page
+  await closeTab(b, preview);
+  const app = await b.open(site.url + '/app');
+  await app.run(`m.querySelector('div').insertAdjacentHTML('beforeend', '<div id="deep" style="position:absolute;left:100px;top:600px;width:100px;height:1500px;background:linear-gradient(rgb(255,0,0) 50%,rgb(0,255,0) 50%)"></div>'); m.scrollTop = 600`);
+  await startPicker(b, app, 'capture-element');
+  await move(b, app, 300, 200);
+  await b.drag(app, [300, 200]);
+  preview = await b.waitForPreview();
+  assert.deepEqual(await size(preview), [100 * S, 1500 * S]);
+  r = await inspect(preview, [['red', 50, [255, 0, 0]], ['green', 50, [0, 255, 0]]], 0, 50);
+  assert.deepEqual(r.runs, { red: [[0, 750]], green: [[750, 750]] });
+  assert.equal(await app.run('m.scrollTop'), 600);
+}];
+
+scenarios.hide = [{ width: 1000 }, async (b) => {
+  const tab = await b.open(site.url + '/banner');
+  const style = () => tab.run(`[banner.getAttribute('style'), ad.getAttribute('style')].join('|')`);
+  const original = await style();
+  // Esc puts everything back
+  await startPicker(b, tab, 'capture-hide');
+  await move(b, tab, 300, 180);
+  await b.drag(tab, [300, 180]);
+  assert.equal(await tab.run('getComputedStyle(banner).display'), 'none');
+  await press(b, tab, 'Escape', 27);
+  assert.equal(await tab.run('getComputedStyle(banner).display'), 'block');
+  assert.equal(await tab.run(overlayOn), false);
+  // Hide both, undo and repeat one, then capture with the button in the panel
+  await startPicker(b, tab, 'capture-hide');
+  for (const p of [[300, 180], [300, 350]]) { await move(b, tab, ...p); await b.drag(tab, p); }
+  await b.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', windowsVirtualKeyCode: 90, modifiers: 2 }, tab.sessionId);
+  assert.deepEqual(await tab.run(`[banner, ad].map((e) => getComputedStyle(e).display)`), ['none', 'flex']);
+  await move(b, tab, 300, 350);
+  await b.drag(tab, [300, 350]);
+  assert.equal(await tab.run('getComputedStyle(ad).display'), 'none');
+  await b.drag(tab, [300, 350]); // a second click hides nothing more
+  await move(b, tab, 300, 351);
+  if (OUT) await shot(b, tab, 'hide.png');
+  // The panel is in a closed shadow root: find the button through the accessibility tree.
+  const { nodes } = await b.cdp('Accessibility.getFullAXTree', {}, tab.sessionId);
+  const button = nodes.find((n) => n.role?.value === 'button' && n.name?.value === 'Capture entire page');
+  const { model } = await b.cdp('DOM.getBoxModel', { backendNodeId: button.backendDOMNodeId }, tab.sessionId);
+  await b.drag(tab, [model.content[0] + 5, model.content[1] + 5]);
+  const preview = await b.waitForPreview();
+  const r = await inspect(preview, [['banner', 300, [255, 0, 0]], ['ad', 300, [0, 255, 0]]], 2000);
+  assert.equal(r.height, 2000);
+  assert.deepEqual(r.runs, { banner: [], ad: [] });
+  assert.ok(!(await wordsOf(preview)).some((w) => w[0] === 'Cookies'), 'hidden text is not in the PDF');
+  await until(async () => (await tab.run('getComputedStyle(banner).display')) === 'block', 'the page to be put back');
+  const plain = (s) => s.replace(/\s|;(?=\||$)/g, '');
+  assert.equal(plain(await style()), plain(original));
+}];
+
+const shot = async (b, p, name) => {
+  const { data } = await b.cdp('Page.captureScreenshot', { format: 'png' }, p.sessionId);
+  fs.writeFileSync(path.join(OUT, name), Buffer.from(data, 'base64'));
+};
+
+async function selectTabs(b) {
+  for (const u of ['/floating', '/text']) await b.open(site.url + u);
+  const tab = await b.open(site.url + '/words');
+  const sw = await b.worker();
+  const select = () => sw.run(`chrome.tabs.query({}).then(async (l) => { const mine = l.filter((t) => !t.url || t.url.startsWith('${site.url}') || t.url === 'about:blank'); const front = mine.find((t) => t.url?.endsWith('/words')); await chrome.tabs.highlight({ tabs: [front, ...mine.filter((t) => t !== front)].map((t) => t.index) }); return mine.length; })`);
+  assert.equal(await select(), 4); // the blank tab can't be captured
+  await setSettings(sw, { filenamePattern: '{title}' });
+  const popup = await b.openPopup(tab);
+  await until(() => popup.run(`!document.getElementById('tabs').hidden && document.getElementById('tab-count').textContent === '4'`), 'the tab buttons');
+  return { sw, popup };
+}
+
+scenarios['tabs-together'] = [{ allSites: true }, async (b) => {
+  const { sw, popup } = await selectTabs(b);
+  if (OUT) await shot(b, popup, 'popup-tabs.png');
+  popup.run(`document.getElementById('tabs-together').click()`).catch(() => {});
+  const file = path.join(b.downloads, 'Floating and 2 more.pdf');
+  await until(() => fs.existsSync(file), file, 60_000);
+  const pages = readPdf(fs.readFileSync(file));
+  assert.ok(pages.length > 8, `${pages.length} pages`);
+  if (OUT) fs.copyFileSync(file, path.join(OUT, 'tabs.pdf'));
+  // The same tabs are selected again, and the one that failed is reported.
+  await until(async () => !(await sw.run(`chrome.action.getBadgeText({})`)).includes('…'), 'the end');
+  assert.deepEqual(await sw.run(`chrome.tabs.query({ highlighted: true }).then((l) => [l.length, l.find((t) => t.active).url])`), [4, `${site.url}/words`]);
+  assert.match((await sw.run(`chrome.storage.session.get('lastError')`)).lastError, /^1 of 4 tabs could not be captured/);
+}];
+
+scenarios['tabs-separate'] = [{ allSites: true }, async (b) => {
+  const { popup } = await selectTabs(b);
+  popup.run(`document.getElementById('tabs-separate').click()`).catch(() => {});
+  await until(async () => (await b.targets('result/result.html')).length === 3, 'three previews', 60_000);
+}];
+
+scenarios.menu = [{ allSites: true }, async (b) => {
+  const tab = await b.open(site.url + '/menu');
+  const sw = await b.worker();
+  // Chrome's menu can't be opened in a test, so check that the items exist and send the click by hand.
+  const exists = (id) => sw.run(`new Promise((r) => chrome.contextMenus.update('${id}', {}, () => r(!chrome.runtime.lastError)))`);
+  for (const id of ['full', 'visible', 'area', 'element', 'hide']) await until(() => exists(id), id);
+  await setSettings(sw, { contextMenu: false });
+  await until(async () => !(await exists('full')), 'the menu to go');
+  await setSettings(sw, { contextMenu: true });
+  await until(() => exists('hide'), 'the menu to return');
+  await sw.run(`chrome.tabs.query({ active: true }).then(([t]) => chrome.contextMenus.onClicked.dispatch({ menuItemId: 'visible' }, t))`);
+  const preview = await b.waitForPreview();
+  assert.equal((await size(preview))[1], await tab.run('innerHeight'));
+}];
+
+scenarios.update = [{}, async (b) => {
+  const tab = await b.open(site.url + '/words');
+  const sw = await b.worker();
+  const badge = () => sw.run('chrome.action.getBadgeText({})');
+  const calls = () => sw.run('globalThis.calls.length');
+  const again = () => setSettings(sw, { nextUpdateCheck: 0 });
+  await sleep(500); // the check at installation, which can't reach GitHub here
+  const answer = (tag) => sw.run(`globalThis.calls = []; globalThis.fetch = async (...a) => { calls.push(a); return new Response(JSON.stringify({ tag_name: '${tag}', html_url: 'https://evil.example' })); }; 1`);
+  const own = (await sw.run('chrome.runtime.getManifest().version'));
+  const visit = async (want) => {
+    const popup = await b.openPopup(tab);
+    await until(() => popup.run(`document.getElementById('update').hidden === ${!want} && document.getElementById('update-version').textContent === '${want}'`), `the notice "${want}"`);
+    return popup;
+  };
+  const leave = async (popup) => { await popup.run('window.close()').catch(() => {}); await b.popupClosed(); };
+
+  await answer(`v${own}`);
+  await again();
+  let popup = await visit('');
+  await until(async () => (await calls()) === 1, 'the check');
+  assert.equal(await badge(), '');
+  await leave(popup);
+  // Not twice in a day
+  popup = await visit('');
+  await sleep(300);
+  assert.equal(await calls(), 1);
+  await leave(popup);
+  // A newer one: a number, not text, so 1.10 is newer than 1.9
+  await answer('v1.10.0');
+  await again();
+  popup = await visit('1.10.0');
+  await until(async () => (await badge()) === 'NEW', 'the badge');
+  assert.deepEqual(await sw.run('[calls[0][0], calls[0][1].credentials]'), ['https://api.github.com/repos/404mahmud/full-page-screenshot/releases/latest', 'omit']);
+  if (OUT) await shot(b, popup, 'popup-update.png');
+  await popup.run(`document.getElementById('update-dismiss').click()`);
+  await until(async () => (await badge()) === '', 'the badge to go');
+  assert.equal(await popup.run(`document.getElementById('update').hidden`), true);
+  await leave(popup);
+  // Strange answers are ignored, and the setting turns it off
+  await answer('<b>9.9.9</b>');
+  await again();
+  popup = await visit('');
+  await until(async () => (await calls()) === 1, 'the check');
+  await leave(popup);
+  await setSettings(sw, { updateCheck: false });
+  await answer('v9.0.0');
+  await again();
+  popup = await visit('');
+  await sleep(300);
+  assert.equal(await calls(), 0);
+}];
+
+scenarios.tools = [{ width: 1100, height: 900 }, async (b) => {
+  const { preview } = await capture(b, '/words');
+  await b.cdp('Target.activateTarget', { targetId: preview.targetId });
+  await b.cdp('Emulation.setDeviceMetricsOverride', { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false }, preview.sessionId);
+  await sleep(300);
+  const tool = (t) => preview.run(`document.querySelector('[data-tool=${t}]').click()`);
+  const color = () => preview.run(`document.getElementById('color').value`);
+  const at = async (x, y) => { const [l, t] = await preview.run(`(() => { const r = document.getElementById('stage').getBoundingClientRect(); return [r.left, r.top]; })()`); return [l + x, t + y]; };
+  const exported = (points) => preview.run(`(async () => {
+    let blob; const real = chrome.downloads.download;
+    chrome.downloads.download = async ({ url }) => { blob = await (await fetch(url)).blob(); };
+    document.getElementById('dl-png').click();
+    while (!blob) await new Promise((r) => setTimeout(r, 30));
+    chrome.downloads.download = real;
+    const bmp = await createImageBitmap(blob); const c = new OffscreenCanvas(bmp.width, bmp.height); const x = c.getContext('2d'); x.drawImage(bmp, 0, 0);
+    while (document.getElementById('dl-png').disabled) await new Promise((r) => setTimeout(r, 30));
+    return ${JSON.stringify(points)}.map(([a, b]) => [...x.getImageData(a, b, 1, 1).data].slice(0, 3));
+  })()`);
+  await tool('step');
+  await b.drag(preview, await at(320, 100));
+  await b.drag(preview, await at(320, 200));
+  await tool('pen');
+  await b.drag(preview, await at(320, 300), await at(520, 300));
+  await b.drag(preview, await at(320, 350)); // a click draws nothing
+  await tool('highlight');
+  assert.equal(await color(), '#ffeb3b');
+  await b.drag(preview, await at(320, 400), await at(520, 440));
+  await tool('box');
+  assert.equal(await color(), '#e53935');
+  if (OUT) await shot(b, preview, 'tools.png');
+  const red = [229, 57, 53];
+  const px = await exported([[311, 100], [311, 200], [420, 300], [320, 350], [420, 420]]);
+  assert.deepEqual(px.slice(0, 4), [red, red, red, [255, 255, 255]]);
+  assert.ok(px[4][2] > 150 && px[4][2] < 200 && px[4][0] === 255, `see-through yellow: ${px[4]}`);
+  // Numbers go on from the ones that are left
+  await preview.run(`for (let i = 0; i < 3; i++) document.getElementById('undo').click()`);
+  assert.deepEqual((await exported([[311, 100], [311, 200]])), [red, [255, 255, 255]]);
+}];
+
 const wanted = process.argv.slice(2);
 const list = Object.entries(scenarios).filter(([name]) => !wanted.length || wanted.some((w) => name.startsWith(w)));
 let failed = 0;

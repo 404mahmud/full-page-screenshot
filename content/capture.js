@@ -1,7 +1,7 @@
 // Injected into the page being captured. Exposes window.__fpsHelper, which the
 // service worker drives step by step: prepare -> scrollTo (repeated) -> restore.
 // cancel() can be called at any time to cut the waiting short.
-// measureScreen() and collectText() also work on their own, without prepare().
+// measureScreen() and collectContent() also work on their own, without prepare().
 (() => {
   const STYLE_ID = '__fps-style';
   const SCROLLER_ATTR = 'data-fps-scroller';
@@ -59,8 +59,9 @@
   }
 
   function setScroll(y) {
+    if (state.pinned) return;
     if (state.el) state.el.scrollTop = y;
-    else window.scrollTo(0, y);
+    else window.scrollTo(state.x, y);
   }
 
   function getTotalHeight() {
@@ -84,11 +85,64 @@
     return { x: 0, y: 0, w: document.documentElement.clientWidth || innerWidth, h: innerHeight };
   }
 
+  // ---------- capturing one element ----------
+
+  const parentOf = (el) => {
+    const root = el.getRootNode();
+    return el.assignedSlot || el.parentElement || (root instanceof ShadowRoot ? root.host : null);
+  };
+
+  const scrollsInside = (el) =>
+    el !== document.body &&
+    el !== document.documentElement &&
+    el.scrollHeight > el.clientHeight + 2 &&
+    isScrollableOverflow(getComputedStyle(el).overflowY);
+
+  // Decide what to scroll so that every part of the picked element comes into view.
+  function aimAt(target) {
+    if (scrollsInside(target) && target.clientHeight <= innerHeight) {
+      state.el = target; // a scrolling box: capture everything in it
+    } else {
+      state.target = target;
+      for (let el = target; el; el = parentOf(el)) {
+        if (el !== target && scrollsInside(el)) {
+          state.el = el;
+          break;
+        }
+        if (getComputedStyle(el).position === 'fixed') {
+          state.pinned = true; // part of a pop-up that doesn't move with the page
+          break;
+        }
+      }
+    }
+    if (!state.pinned) {
+      (state.el || target).scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      state.x = window.scrollX;
+    }
+  }
+
+  // Where the picked element starts, as a scroll position.
+  const targetTop = () => state.target.getBoundingClientRect().top - getCrop().y + getScroll();
+
+  function measureTarget() {
+    const area = getCrop();
+    const r = state.target.getBoundingClientRect();
+    const x = Math.max(area.x, r.left);
+    const w = Math.min(area.x + area.w, r.right) - x;
+    if (w < 1 || r.height < 1) return null;
+    return { crop: { x, y: area.y, w, h: area.h }, totalHeight: r.height };
+  }
+
   function* allElements(root) {
     for (const el of root.querySelectorAll('*')) {
       yield el;
       if (el.shadowRoot) yield* allElements(el.shadowRoot);
     }
+  }
+
+  function holds(el, inner) {
+    for (let e = inner; e; e = parentOf(e)) if (e === el) return true;
+    return false;
   }
 
   // Set inline styles, remembering the page's own values for restore().
@@ -112,6 +166,7 @@
       const pos = getComputedStyle(el).position;
       if (pos !== 'sticky' && pos !== 'fixed') continue;
       if (state.el && el.contains(state.el)) continue; // holds the scrolling box itself
+      if (pos === 'fixed' && state.target && holds(el, state.target)) continue;
       if (pos === 'sticky') sticky.push(el);
       else if (!isFirstFrame && !state.hidden.has(el)) {
         const r = el.getBoundingClientRect();
@@ -140,15 +195,45 @@
     while (!state.cancelled && Date.now() < end && pending.some((img) => !img.complete)) await sleep(50);
   }
 
-  // ---------- text, for selectable PDFs ----------
+  // ---------- text, links and page-break hints, for PDFs ----------
+
+  // How bad it is to end a PDF page inside each kind of element.
+  const KEEP_TOGETHER = [
+    ['h1, h2, h3, h4, h5, h6', 4],
+    ['img, svg, video, canvas, iframe', 4],
+    ['figure', 3],
+    ['tr', 2],
+    ['p, li, pre, blockquote, dt, dd', 1],
+  ];
+  const KEEP_SELECTOR = KEEP_TOGETHER.map(([selector]) => selector).join(', ');
+  const blockIds = new WeakMap();
+  let lastBlockId = 0;
+
+  // The parts of the page a link covers, including pictures that stick out of its line.
+  function linkRects(link) {
+    const rects = [];
+    for (const el of [link, ...link.querySelectorAll('img, svg, video, canvas')]) {
+      for (const { left, top, right, bottom } of el.getClientRects()) {
+        const near = rects.find((r) => left < r.right && right > r.left && top < r.bottom && bottom > r.top);
+        if (!near) {
+          rects.push({ left, top, right, bottom });
+          continue;
+        }
+        near.left = Math.min(near.left, left);
+        near.top = Math.min(near.top, top);
+        near.right = Math.max(near.right, right);
+        near.bottom = Math.max(near.bottom, bottom);
+      }
+    }
+    return rects;
+  }
 
   // The part of the screen where an element can show, given its scrolling and cropping parents.
   function visibleArea(el, screen, cache) {
     if (!el) return screen;
     if (cache.has(el)) return cache.get(el);
     const style = getComputedStyle(el);
-    const root = el.getRootNode();
-    let parent = el.assignedSlot || el.parentElement || (root instanceof ShadowRoot ? root.host : null);
+    let parent = parentOf(el);
     if (style.position === 'fixed') parent = null;
     else if (style.position === 'absolute') parent = el.offsetParent;
     let area = visibleArea(parent, screen, cache);
@@ -212,21 +297,56 @@
       };
     },
 
-    // The words now on screen inside `crop`, as [text, x, y, width, height] in the
-    // coordinates of the finished image, whose row `offsetY` is at the top of `crop`.
-    collectText(crop, offsetY) {
+    // What is now on screen inside `crop`, in the coordinates of the finished image, whose
+    // row `offsetY` is at the top of `crop`:
+    //   words  [text, x, y, width, height]
+    //   links  [address, x, y, width, height]
+    //   blocks [id, weight, top, bottom]: elements a PDF page should not end in
+    collectContent(crop, offsetY, want) {
       const words = [];
+      const links = [];
+      const blocks = [];
       const cache = new Map();
       const range = document.createRange();
       const round = (n) => Math.round(n * 10) / 10;
       const screen = { left: crop.x, top: crop.y, right: crop.x + crop.w, bottom: crop.y + crop.h };
       for (const el of allElements(document.body || document.documentElement)) {
-        const nodes = [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && /\S/.test(n.data));
-        if (!nodes.length || /^(script|style|noscript|textarea)$/i.test(el.tagName)) continue;
+        const nodes = want.text
+          ? [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && /\S/.test(n.data))
+          : [];
+        const isLink = want.links && el.localName === 'a' && /^(https?|mailto|tel):/i.test(el.href);
+        const isBlock = el.matches(KEEP_SELECTOR);
+        if (!nodes.length && !isLink && !isBlock) continue;
+        if (/^(script|style|noscript|textarea)$/i.test(el.tagName)) continue;
         if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
-        const transform = getComputedStyle(el).textTransform;
         const area = visibleArea(el, screen, cache);
         if (area.right <= area.left || area.bottom <= area.top) continue;
+        if (isBlock) {
+          const r = el.getBoundingClientRect();
+          if (r.height > 8 && r.bottom > area.top && r.top < area.bottom && r.right > area.left && r.left < area.right) {
+            if (!blockIds.has(el)) blockIds.set(el, ++lastBlockId);
+            const heading = /^h[1-6]$/.test(el.localName);
+            blocks.push([
+              blockIds.get(el),
+              KEEP_TOGETHER.find(([selector]) => el.matches(selector))[1],
+              round(r.top - crop.y + offsetY),
+              // A heading also belongs with the first lines below it.
+              round(r.bottom - crop.y + offsetY + (heading ? Math.max(40, r.height * 1.5) : 0)),
+            ]);
+          }
+        }
+        if (isLink) {
+          for (const r of linkRects(el)) {
+            const left = Math.max(r.left, area.left);
+            const top = Math.max(r.top, area.top);
+            const w = Math.min(r.right, area.right) - left;
+            const h = Math.min(r.bottom, area.bottom) - top;
+            if (w < 2 || h < 2) continue;
+            links.push([el.href, round(left - crop.x), round(top - crop.y + offsetY), round(w), round(h)]);
+          }
+        }
+        if (!nodes.length) continue;
+        const transform = getComputedStyle(el).textTransform;
         for (const node of nodes) {
           range.selectNodeContents(node);
           const whole = range.getBoundingClientRect();
@@ -247,16 +367,25 @@
           }
         }
       }
-      return words;
+      return { words, links, blocks };
     },
 
     cancel() {
       if (state) state.cancelled = true;
     },
 
-    async prepare() {
+    // `picked`: capture only the element chosen with content/pick.js.
+    async prepare(picked) {
+      const target = picked ? window.__fpsTarget : null;
+      delete window.__fpsTarget;
+      if (picked && !target?.isConnected) return null;
       state = {
-        el: null,
+        el: null, // the box that scrolls, if it isn't the window
+        target: null, // the picked element
+        picked,
+        pinned: false, // nothing to scroll
+        x: 0,
+        origWindowX: window.scrollX,
         origWindowY: window.scrollY,
         origElY: 0,
         hidden: new Set(),
@@ -264,13 +393,11 @@
         cancelled: false,
       };
 
-      if (!windowScrolls()) {
-        const el = findScrollableElement();
-        if (el) {
-          state.el = el;
-          state.origElY = el.scrollTop;
-          el.setAttribute(SCROLLER_ATTR, '');
-        }
+      if (target) aimAt(target);
+      else if (!windowScrolls()) state.el = findScrollableElement();
+      if (state.el) {
+        state.origElY = state.el.scrollTop;
+        state.el.setAttribute(SCROLLER_ATTR, '');
       }
 
       const style = document.createElement('style');
@@ -283,33 +410,45 @@
 
       // Scroll through the page once so lazy-loaded images and content load.
       const viewport = getCrop().h;
+      const contentEnd = () =>
+        state.target ? targetTop() + state.target.getBoundingClientRect().height : getTotalHeight();
+      if (state.target) setScroll(targetTop());
       for (let i = 0; i < PRELOAD_MAX_STEPS && !state.cancelled; i++) {
         setScroll(getScroll() + viewport);
         await sleep(90);
-        if (getScroll() + viewport >= getTotalHeight() - 1) break;
+        if (state.pinned || getScroll() + viewport >= contentEnd() - 1) break;
       }
       setScroll(0);
+      if (state.target) {
+        tameFloating(false); // may move the element, so before measuring
+        setScroll(targetTop());
+      }
       await sleep(300);
       await nextPaint();
+      const only = state.target ? measureTarget() : {};
+      if (!only) return null;
 
       return {
         innerWidth: window.innerWidth,
         pixelRatio: window.devicePixelRatio,
         crop: getCrop(),
         totalHeight: getTotalHeight(),
-        mode: state.el ? 'element' : 'window',
+        ...only,
       };
     },
 
+    // Resolves to the row of the finished image that is now at the top of the crop. It is
+    // negative when a picked element can't be scrolled up to the top.
     async scrollTo(y, isFirstFrame) {
-      setScroll(y);
+      const start = () => (state.target ? targetTop() : 0);
+      setScroll(start() + y);
       await nextPaint();
       await sleep(120);
       await waitForImages();
-      tameFloating(isFirstFrame);
-      setScroll(y); // in case the layout moved
+      tameFloating(isFirstFrame && !state.picked);
+      setScroll(start() + y); // in case the layout moved
       await nextPaint();
-      return getScroll();
+      return getScroll() - start();
     },
 
     restore() {
@@ -326,7 +465,7 @@
         state.el.scrollTop = state.origElY;
         state.el.removeAttribute(SCROLLER_ATTR);
       }
-      window.scrollTo(0, state.origWindowY);
+      window.scrollTo({ left: state.origWindowX, top: state.origWindowY, behavior: 'instant' });
       state = null;
     },
   };

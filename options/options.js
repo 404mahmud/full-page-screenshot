@@ -1,7 +1,7 @@
 import { DEFAULTS, buildFilename, getSettings, setSettings } from '../lib/settings.js';
 
 const $ = (id) => document.getElementById(id);
-const FIELDS = ['afterCapture', 'jpgQuality', 'pdfLayout', 'filenamePattern', 'pageDetails', 'selectableText'];
+const FIELDS = ['afterCapture', 'jpgQuality', 'pdfLayout', 'filenamePattern', 'pageDetails', 'selectableText', 'pdfLinks', 'contextMenu', 'updateCheck'];
 
 function read(field) {
   const el = $(field);
@@ -41,4 +41,20 @@ $('reset').addEventListener('click', async () => {
   $('saved').textContent = 'Defaults restored.';
 });
 
+// ---------- access to all sites, asked for in the popup ----------
+
+const ALL_SITES = { origins: ['<all_urls>'] };
+
+async function showAccess() {
+  $('access').hidden = !(await chrome.permissions.contains(ALL_SITES));
+}
+
+$('remove-access').addEventListener('click', async () => {
+  await chrome.permissions.remove(ALL_SITES);
+  $('saved').textContent = 'Access removed.';
+});
+chrome.permissions.onAdded.addListener(showAccess);
+chrome.permissions.onRemoved.addListener(showAccess);
+
+showAccess();
 show();

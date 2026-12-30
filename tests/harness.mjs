@@ -27,7 +27,9 @@ export function serve(handler) {
   });
 }
 
-export async function launch({ scale = 1, width = 900, height = 700 } = {}) {
+// allSites: run a copy that already has the access the popup asks for to capture several tabs,
+// because that question can't be answered in a test.
+export async function launch({ scale = 1, width = 900, height = 700, allSites = false } = {}) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'fps-test-'));
   // Files saved by the extension end up in this temporary folder. Set as a normal preference,
   // because the DevTools download setting makes Chrome ignore the file names.
@@ -43,7 +45,9 @@ export async function launch({ scale = 1, width = 900, height = 700 } = {}) {
     [
       '--headless=new', `--user-data-dir=${path.join(work, 'profile')}`, '--remote-debugging-pipe',
       '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check',
-      `--window-size=${width},${height}`, `--force-device-scale-factor=${scale}`, 'about:blank',
+      `--window-size=${width},${height}`, `--force-device-scale-factor=${scale}`,
+      '--host-resolver-rules=MAP api.github.com ~NOTFOUND', // tests don't look for updates
+      'about:blank',
     ],
     { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] }
   );
@@ -98,7 +102,21 @@ export async function launch({ scale = 1, width = 900, height = 700 } = {}) {
     return page;
   }
 
-  const { id: extId } = await cdp('Extensions.loadUnpacked', { path: EXT });
+  let extension = EXT;
+  if (allSites) {
+    extension = path.join(work, 'extension');
+    for (const name of ['background.js', 'content', 'icons', 'lib', 'offscreen', 'options', 'popup', 'result']) {
+      fs.cpSync(path.join(EXT, name), path.join(extension, name), { recursive: true });
+    }
+    const { optional_host_permissions, ...manifest } = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
+    fs.writeFileSync(path.join(extension, 'manifest.json'), JSON.stringify({ ...manifest, host_permissions: optional_host_permissions }));
+  }
+  const { id: extId } = await cdp('Extensions.loadUnpacked', { path: extension });
+
+  async function worker() {
+    const [t] = await until(async () => { const l = await targets(`${extId}/background.js`); return l.length && l; }, 'the service worker');
+    return attach(t.targetId);
+  }
 
   // Click the toolbar icon on a page. This grants activeTab, as a real click does.
   async function openPopup(page) {
@@ -136,5 +154,5 @@ export async function launch({ scale = 1, width = 900, height = 700 } = {}) {
     await sleep(300);
     fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
-  return { drag, popupClosed, downloads, cdp, open, attach, targets, openPopup, waitForPreview, errors, extId, work, close };
+  return { worker, drag, popupClosed, downloads, cdp, open, attach, targets, openPopup, waitForPreview, errors, extId, work, close };
 }

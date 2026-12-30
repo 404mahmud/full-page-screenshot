@@ -46,6 +46,18 @@
       <h2>Content</h2>
       <label class="check"><input id="pageDetails" type="checkbox"> Add the page title, address and capture time above the image</label>
       <label class="check"><input id="selectableText" type="checkbox"> Make text in PDFs selectable and searchable</label>
+      <label class="check"><input id="pdfLinks" type="checkbox"> Keep links in PDFs clickable</label>
+    </section>
+
+    <section>
+      <h2>Extension</h2>
+      <label class="check"><input id="contextMenu" type="checkbox"> Show the capture options in the right-click menu</label>
+      <label class="check"><input id="updateCheck" type="checkbox"> Tell me when a new version is out</label>
+      <p class="help">Asks GitHub for the latest version number once a day. Nothing about you or your captures is sent.</p>
+      <div id="access" hidden>
+        <p class="help">You have allowed access to all sites, for capturing several tabs at once.</p>
+        <button id="remove-access" type="button">Remove access</button>
+      </div>
     </section>
 
     <button id="reset" type="button">Reset to defaults</button>

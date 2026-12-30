@@ -124,13 +124,22 @@ export function createEditor(doc, { onChange }) {
     arrow: 'Drag from the start of the arrow to its point.',
     box: 'Drag to draw a box.',
     text: 'Click where the text should go, type it, then press Enter.',
+    step: 'Click to add the next number.',
+    highlight: 'Drag over what to highlight.',
+    pen: 'Drag to draw freely.',
     blur: 'Drag over what to blur. For passwords and other secrets, Black out is safer.',
     cover: 'Drag over what to black out.',
   };
 
+  // The highlighter keeps its own colour, because the other tools' red would hide text.
+  const colors = { highlight: '#ffeb3b', other: $('color').value };
+  const colorKey = () => (tool === 'highlight' ? 'highlight' : 'other');
+  $('color').addEventListener('input', () => (colors[colorKey()] = $('color').value));
+
   function setTool(next) {
     finishText();
     tool = next === tool ? null : next;
+    $('color').value = colors[colorKey()];
     draft = null;
     toolButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === tool)));
     overlay.classList.toggle('active', !!tool);
@@ -168,24 +177,44 @@ export function createEditor(doc, { onChange }) {
     }
     overlay.setPointerCapture(e.pointerId);
     draft = { type: tool, x1: x, y1: y, x2: x, y2: y, ...style() };
+    if (tool === 'pen') draft.points = [[x, y]];
+    if (tool === 'step') draft.number = 1 + Math.max(0, ...doc.shapes.map((s) => (s.type === 'step' ? s.number : 0)));
   });
+
+  // The shape being drawn, with the mouse now at `e`.
+  function dragTo(e) {
+    const { x, y } = toImage(e);
+    if (draft.type === 'pen') {
+      const events = e.getCoalescedEvents?.() || [];
+      for (const { x: px, y: py } of (events.length ? events : [e]).map(toImage)) draft.points.push([px, py]);
+      return draft;
+    }
+    if (draft.type === 'step') return { ...draft, x1: x, y1: y };
+    return { ...draft, x2: x, y2: y }; // a new object, so the blur is worked out again
+  }
+
+  function isBigEnough(shape) {
+    if (shape.type === 'step') return true;
+    if (shape.type === 'pen') {
+      const [x, y] = shape.points[0];
+      return shape.points.some(([a, b]) => Math.hypot(a - x, b - y) * zoom >= MIN_DRAG_CSS_PX);
+    }
+    const w = Math.abs(shape.x2 - shape.x1) * zoom;
+    const h = Math.abs(shape.y2 - shape.y1) * zoom;
+    return shape.type === 'arrow' ? Math.hypot(w, h) >= MIN_DRAG_CSS_PX : Math.min(w, h) >= MIN_DRAG_CSS_PX;
+  }
 
   overlay.addEventListener('pointermove', (e) => {
     if (!draft) return;
-    const { x, y } = toImage(e);
-    draft = { ...draft, x2: x, y2: y }; // a new object, so the blur is worked out again
+    draft = dragTo(e);
     queueDraw();
   });
 
   overlay.addEventListener('pointerup', (e) => {
     if (!draft) return;
-    const { x, y } = toImage(e);
-    const shape = { ...draft, x2: x, y2: y };
+    const shape = dragTo(e);
     draft = null;
-    const w = Math.abs(shape.x2 - shape.x1) * zoom;
-    const h = Math.abs(shape.y2 - shape.y1) * zoom;
-    const bigEnough = shape.type === 'arrow' ? Math.hypot(w, h) >= MIN_DRAG_CSS_PX : Math.min(w, h) >= MIN_DRAG_CSS_PX;
-    if (!bigEnough) {
+    if (!isBigEnough(shape)) {
       draw();
     } else if (shape.type === 'crop') {
       setTool(null);

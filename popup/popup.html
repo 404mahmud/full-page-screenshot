@@ -7,11 +7,25 @@
 </head>
 <body>
   <h1>Full Page Screenshot</h1>
+  <section id="update" hidden>
+    <p><b>Version <span id="update-version"></span> is out.</b></p>
+    <button id="update-open" class="link" type="button">See what's new and download</button>
+    <button id="update-dismiss" class="link" type="button">Skip it</button>
+  </section>
   <div id="modes">
     <button id="capture" data-mode="full" type="button">Capture entire page</button>
     <button id="capture-visible" data-mode="visible" class="secondary" type="button">Visible part</button>
     <button id="capture-area" data-mode="area" class="secondary" type="button">Select area</button>
+    <button id="capture-element" data-mode="element" class="secondary" type="button" title="Capture one table, picture, post or other part, however long">Pick element</button>
+    <button id="capture-hide" data-mode="hide" class="secondary" type="button" title="Remove banners, ads or anything else from the picture first">Hide parts first</button>
   </div>
+  <section id="tabs" hidden>
+    <p><span id="tab-count"></span> tabs selected</p>
+    <div>
+      <button id="tabs-together" class="secondary" type="button">One PDF</button>
+      <button id="tabs-separate" class="secondary" type="button">Separately</button>
+    </div>
+  </section>
   <p class="row">
     <label for="delay">Start after</label>
     <select id="delay">

@@ -1,8 +1,9 @@
 import { listCaptures, deleteCapture } from '../lib/db.js';
 import { getSettings, setSettings } from '../lib/settings.js';
+import { RELEASE_PAGE, availableUpdate, dismissUpdate } from '../lib/update.js';
 
 const button = document.getElementById('capture');
-const modeButtons = document.querySelectorAll('#modes button');
+const modeButtons = document.querySelectorAll('#modes button, #tabs button');
 const delaySelect = document.getElementById('delay');
 const cancelButton = document.getElementById('cancel');
 const progressBox = document.getElementById('progress');
@@ -58,7 +59,7 @@ async function start(mode) {
   }
 }
 
-modeButtons.forEach((b) => b.addEventListener('click', () => start(b.dataset.mode)));
+document.querySelectorAll('#modes button').forEach((b) => b.addEventListener('click', () => start(b.dataset.mode)));
 delaySelect.addEventListener('change', () => setSettings({ delay: Number(delaySelect.value) }));
 document.getElementById('settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 
@@ -67,6 +68,62 @@ cancelButton.addEventListener('click', () => {
   progressText.textContent = 'Stopping…';
   chrome.runtime.sendMessage({ type: 'cancel-capture' }).catch(() => {});
 });
+
+// ---------- several tabs ----------
+
+const ALL_SITES = { origins: ['<all_urls>'] };
+let tabIds = [];
+
+async function showTabs() {
+  const tabs = await chrome.tabs.query({ highlighted: true, currentWindow: true });
+  tabIds = tabs.map((t) => t.id);
+  document.getElementById('tabs').hidden = tabs.length < 2;
+  document.getElementById('tab-count').textContent = tabs.length;
+}
+
+async function startTabs(together) {
+  errorText.hidden = true;
+  try {
+    // Chrome may close the popup to ask for access, so background.js carries on from
+    // `pendingTabs` once it is given.
+    const saved = chrome.storage.session.set({ pendingTabs: { tabIds, together, at: Date.now() } });
+    const had = chrome.permissions.contains(ALL_SITES);
+    if (!(await chrome.permissions.request(ALL_SITES))) {
+      await saved;
+      await chrome.storage.session.remove('pendingTabs');
+      showError('To capture several tabs, Chrome needs your permission to read them.');
+      return;
+    }
+    if (await had) {
+      await chrome.storage.session.remove('pendingTabs');
+      await chrome.runtime.sendMessage({ type: 'capture-tabs', tabIds, together });
+    }
+    window.close();
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+document.getElementById('tabs-together').addEventListener('click', () => startTabs(true));
+document.getElementById('tabs-separate').addEventListener('click', () => startTabs(false));
+
+// ---------- new version ----------
+
+async function showUpdate() {
+  const version = await availableUpdate();
+  document.getElementById('update').hidden = !version;
+  document.getElementById('update-version').textContent = version || '';
+}
+
+document.getElementById('update-open').addEventListener('click', async () => {
+  await chrome.tabs.create({ url: RELEASE_PAGE });
+  window.close();
+});
+document.getElementById('update-dismiss').addEventListener('click', async () => {
+  await dismissUpdate(document.getElementById('update-version').textContent);
+  await showUpdate();
+});
+chrome.storage.onChanged.addListener((changes) => changes.latestVersion && showUpdate());
 
 // ---------- recent captures ----------
 
@@ -133,6 +190,9 @@ chrome.commands.getAll().then((cmds) => {
 });
 chrome.runtime.sendMessage({ type: 'get-status' }).then((s) => s?.busy && showBusy(true)).catch(() => {});
 renderRecent().catch(console.error);
+showTabs().catch(console.error);
+showUpdate().catch(console.error);
+chrome.runtime.sendMessage({ type: 'popup-opened' }).catch(() => {}); // looks for a new version once a day
 getSettings().then(({ delay, afterCapture }) => {
   delaySelect.value = delay;
   document.getElementById('after').textContent =
